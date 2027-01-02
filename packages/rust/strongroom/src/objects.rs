@@ -14,7 +14,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 #[cfg(feature = "fs")]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -453,6 +453,18 @@ impl fmt::Debug for ObjectReader {
 }
 
 impl ObjectReader {
+    fn in_memory(bytes: Arc<[u8]>) -> Self {
+        let len = bytes.len() as u64;
+        Self {
+            inner: ObjectReaderInner::Memory {
+                bytes,
+                #[cfg(feature = "fs")]
+                loose_path: None,
+            },
+            len,
+        }
+    }
+
     /// Return the logical uncompressed byte length of the object.
     #[inline]
     pub const fn len(&self) -> u64 {
@@ -631,6 +643,83 @@ struct MidxState {
     stamp: Option<IndexStamp>,
 }
 
+/// Return the index row of `digest` and the name of its pack, if it is in one.
+fn lookup_in(
+    reader: Option<&MidxFileReader>,
+    overlay: &MidxOverlay,
+    digest: &[u8; DIGEST_SIZE],
+) -> Option<(MidxRecord, Option<String>)> {
+    if let Some(hit) = overlay.lookup(digest) {
+        return Some(hit);
+    }
+    let reader = reader?;
+    let rec = reader.lookup(digest).ok()??;
+    let pack_name = if rec.pack_id() == LOOSE_PACK_ID {
+        None
+    } else {
+        reader
+            .pack_names()
+            .get((rec.pack_id() - 1) as usize)
+            .cloned()
+    };
+    Some((rec, pack_name))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread asked whether the files of the index changed.
+    pub(crate) static INDEX_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often this thread took `index/seal.lock`.
+    pub(crate) static SEAL_LOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The index at one moment, for many look-ups in a row.
+///
+/// Reading the index anew for each look-up would ask the file system each time whether its
+/// files changed.
+pub(crate) struct IndexSnapshot<'e> {
+    engine: &'e ObjectEngine,
+    reader: Option<Arc<MidxFileReader>>,
+    overlay: Arc<MidxOverlay>,
+    /// Whether each pack that was asked for exists.
+    packs: HashMap<String, bool>,
+}
+
+impl IndexSnapshot<'_> {
+    pub(crate) fn lookup(
+        &self,
+        digest: &[u8; DIGEST_SIZE],
+    ) -> Option<(MidxRecord, Option<String>)> {
+        lookup_in(self.reader.as_deref(), &self.overlay, digest)
+    }
+
+    /// Whether `digest` is in a pack that exists. This does not look for a mark that it was
+    /// erased.
+    pub(crate) fn is_in_pack(&mut self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        let Some((_, Some(name))) = self.lookup(digest) else {
+            return false;
+        };
+        let engine = self.engine;
+        *self
+            .packs
+            .entry(name)
+            .or_insert_with_key(|name| engine.pack_exists(name))
+    }
+
+    /// Whether `digest` is stored here and not erased.
+    pub(crate) fn has(&mut self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        let engine = self.engine;
+        if self.is_in_pack(digest) {
+            return !engine.is_erased(digest);
+        }
+        match self.lookup(digest) {
+            // The pack is gone, so the index changed since this was read.
+            Some((_, Some(_))) => engine.has_local(digest),
+            _ => engine.loose_exists(digest) && !engine.is_erased(digest),
+        }
+    }
+}
+
 /// The index files as read once. `complete` is `false` when one of them could not be read,
 /// and such a copy is used once but not cached.
 struct LoadedMidx {
@@ -802,7 +891,7 @@ pub(crate) struct ObjectEngine {
     seal_thread_lock: Mutex<()>,
     #[cfg(feature = "fs")]
     vlog_lock: Mutex<()>,
-    midx_state: Mutex<MidxState>,
+    midx_state: RwLock<MidxState>,
     dag_state: Mutex<DagState>,
     pack_cache: Mutex<PackFileCache>,
     source_cache: Mutex<SourceIndexCache>,
@@ -884,7 +973,7 @@ impl ObjectEngine {
             seal_thread_lock: Mutex::new(()),
             #[cfg(feature = "fs")]
             vlog_lock: Mutex::new(()),
-            midx_state: Mutex::new(MidxState::default()),
+            midx_state: RwLock::new(MidxState::default()),
             dag_state: Mutex::new(DagState::default()),
             pack_cache: Mutex::new(PackFileCache::default()),
             source_cache: Mutex::new(SourceIndexCache::default()),
@@ -1242,6 +1331,8 @@ impl ObjectEngine {
     }
 
     pub(crate) fn acquire_seal_lock(&self) -> Result<SealGuard<'_>> {
+        #[cfg(test)]
+        SEAL_LOCKS.with(|n| n.set(n.get() + 1));
         // The mutex guards no data, so a panic under it, for example in a caller's `Tier`,
         // leaves nothing half done that the next holder could read.
         let guard = self
@@ -1316,7 +1407,7 @@ impl ObjectEngine {
     }
 
     pub(crate) fn invalidate_midx_cache(&self) {
-        let mut st = self.midx_state.lock().expect("midx mutex");
+        let mut st = self.midx_state.write().expect("midx lock");
         st.stamp = None;
         st.reader = None;
     }
@@ -1330,7 +1421,7 @@ impl ObjectEngine {
     fn refresh_midx_view(&self) -> (Option<Arc<MidxFileReader>>, Arc<MidxOverlay>) {
         let mut stamp = self.midx_stamp();
         {
-            let st = self.midx_state.lock().expect("midx mutex");
+            let st = self.midx_state.read().expect("midx lock");
             if st.stamp == Some(stamp) {
                 return (st.reader.clone(), Arc::clone(&st.overlay));
             }
@@ -1367,14 +1458,27 @@ impl ObjectEngine {
         }
 
         let overlay = Arc::new(overlay);
-        let mut st = self.midx_state.lock().expect("midx mutex");
+        let mut st = self.midx_state.write().expect("midx lock");
         st.reader = reader.clone();
         st.overlay = Arc::clone(&overlay);
         st.stamp = complete.then_some(stamp);
         (reader, overlay)
     }
 
+    /// Read the index once for many look-ups.
+    pub(crate) fn index_snapshot(&self) -> IndexSnapshot<'_> {
+        let (reader, overlay) = self.refresh_midx_view();
+        IndexSnapshot {
+            engine: self,
+            reader,
+            overlay,
+            packs: HashMap::new(),
+        }
+    }
+
     fn midx_stamp(&self) -> IndexStamp {
+        #[cfg(test)]
+        INDEX_CHECKS.with(|n| n.set(n.get() + 1));
         self.compute_index_stamp("index/midx", "index/midx.log", Some("index/verified.log"))
     }
 
@@ -1482,21 +1586,36 @@ impl ObjectEngine {
         &self,
         digest: &[u8; DIGEST_SIZE],
     ) -> Option<(MidxRecord, Option<String>)> {
-        let (reader_opt, overlay) = self.refresh_midx_view();
-        if let Some(hit) = overlay.lookup(digest) {
-            return Some(hit);
-        }
-        let reader = reader_opt?;
-        let rec = reader.lookup(digest).ok()??;
-        let pack_name = if rec.pack_id() == LOOSE_PACK_ID {
-            None
-        } else {
-            reader
-                .pack_names()
-                .get((rec.pack_id() - 1) as usize)
-                .cloned()
+        let (reader, overlay) = self.refresh_midx_view();
+        lookup_in(reader.as_deref(), &overlay, digest)
+    }
+
+    /// Look for `digest` in the packs of the index as it was last read, without asking the
+    /// file system whether the index changed since.
+    ///
+    /// A pack is never changed, so a row that names one is right for as long as the pack
+    /// exists. Nothing else follows from this answer: an object that is not found can have
+    /// been added since, and one that is found can have left the index, so a decision to
+    /// keep or remove an object needs [`Self::lookup_midx`].
+    fn recall_packed(&self, digest: &[u8; DIGEST_SIZE]) -> Option<(MidxRecord, String)> {
+        let (reader, overlay) = {
+            let st = self.midx_state.read().expect("midx lock");
+            (st.reader.clone(), Arc::clone(&st.overlay))
         };
-        Some((rec, pack_name))
+        let (rec, pack_name) = lookup_in(reader.as_deref(), &overlay, digest)?;
+        (rec.pack_id() != LOOSE_PACK_ID)
+            .then_some(pack_name)
+            .flatten()
+            .map(|name| (rec, name))
+    }
+
+    /// Read `digest` from the pack that the last read index names, when that still works.
+    fn read_recalled(&self, digest: &[u8; DIGEST_SIZE]) -> Option<Arc<[u8]>> {
+        let (rec, pack_name) = self.recall_packed(digest)?;
+        // Every failure is left to the caller, which then asks the current index.
+        self.read_from_pack(&pack_name, rec.offset_or_size(), digest)
+            .ok()
+            .flatten()
     }
 
     pub(crate) fn open_dag_view(&self) -> Result<Arc<DagView>> {
@@ -1742,16 +1861,10 @@ impl ObjectEngine {
         &self,
         digests: impl IntoIterator<Item = &'d [u8; DIGEST_SIZE]>,
     ) -> Option<&'d [u8; DIGEST_SIZE]> {
-        let mut present_packs = HashSet::new();
-        digests.into_iter().find(|d| {
-            let is_packed = self.lookup_midx(d).is_some_and(|(_, pack)| {
-                pack.is_some_and(|name| {
-                    present_packs.contains(&name)
-                        || (self.pack_exists(&name) && present_packs.insert(name))
-                })
-            });
-            !is_packed && !self.has_local(d) && !self.is_erased(d)
-        })
+        let mut index = self.index_snapshot();
+        digests
+            .into_iter()
+            .find(|d| !index.is_in_pack(d) && !index.has(d) && !self.is_erased(d))
     }
 
     /// Return an object that one of `roots` reaches and that is gone (caller holds
@@ -2274,7 +2387,7 @@ impl ObjectEngine {
         for &(d, sz, kh) in new_loose {
             next_overlay.insert_loose(d, sz, kh);
         }
-        let mut st = self.midx_state.lock().expect("midx mutex");
+        let mut st = self.midx_state.write().expect("midx lock");
         st.reader = reader;
         st.overlay = Arc::new(next_overlay);
         st.stamp = Some(stamp);
@@ -2345,7 +2458,7 @@ impl ObjectEngine {
         let _ = self.tier.remove("index/midx.log", None);
         let _ = self.tier.remove("index/verified.log", None);
         {
-            let mut st = self.midx_state.lock().expect("midx mutex");
+            let mut st = self.midx_state.write().expect("midx lock");
             st.reader = None;
             st.overlay = Arc::new(MidxOverlay::default());
             st.stamp = None;
@@ -2715,6 +2828,26 @@ impl ObjectEngine {
         Ok(Some(arc_plain))
     }
 
+    /// Return where `digest` is now, for a caller that only wants to know.
+    ///
+    /// A pack that exists has the objects that the last read index names for it. So this
+    /// reads the index again only for an object that is not in such a pack.
+    pub(crate) fn stat_for_reading(&self, digest: &[u8; DIGEST_SIZE]) -> ObjectStat {
+        if let Some((rec, pack_name)) = self.recall_packed(digest)
+            && !self.is_erased(digest)
+            && self.pack_exists(&pack_name)
+        {
+            return ObjectStat::new(
+                self.wrap_digest(*digest),
+                rec.plain_size(),
+                ObjectLocation::Packed,
+                Some(pack_name),
+            );
+        }
+        self.stat_raw(digest)
+    }
+
+    /// Return where `digest` is according to the index as it is on disk now.
     pub(crate) fn stat_raw(&self, digest: &[u8; DIGEST_SIZE]) -> ObjectStat {
         let wrapped = self.wrap_digest(*digest);
         if self.is_erased(digest) {
@@ -3337,6 +3470,9 @@ impl ObjectEngine {
                 message: format!("object {} is erased", hex_encode(digest)),
             });
         }
+        if let Some(found) = self.read_recalled(digest) {
+            return Ok(found.to_vec());
+        }
         for attempt in 0..2 {
             if let Some((rec, Some(pack_name))) = self.lookup_midx(digest)
                 && rec.pack_id() != LOOSE_PACK_ID
@@ -3412,6 +3548,9 @@ impl ObjectEngine {
 
         // 1. Packed entry: decompress and verify whole on open (retrying midx once on
         // concurrent compact swap).
+        if let Some(plain) = self.read_recalled(digest) {
+            return Ok(ObjectReader::in_memory(plain));
+        }
         for attempt in 0..2 {
             if let Some((rec, Some(pack_name))) = self.lookup_midx(digest)
                 && rec.pack_id() != LOOSE_PACK_ID
@@ -3419,15 +3558,7 @@ impl ObjectEngine {
                 if let Some(plain) =
                     self.read_from_pack(&pack_name, rec.offset_or_size(), digest)?
                 {
-                    let len = plain.len() as u64;
-                    return Ok(ObjectReader {
-                        inner: ObjectReaderInner::Memory {
-                            bytes: plain,
-                            #[cfg(feature = "fs")]
-                            loose_path: None,
-                        },
-                        len,
-                    });
+                    return Ok(ObjectReader::in_memory(plain));
                 }
                 self.close_pack_cache(&pack_name);
                 if attempt == 0 {

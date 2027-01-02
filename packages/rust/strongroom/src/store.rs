@@ -851,7 +851,7 @@ impl Store {
     /// Inspect the local [`ObjectStat`] (`location`, `size`, `pack_name`) of `digest`.
     pub fn stat(&self, digest: Digest) -> Result<ObjectStat> {
         let raw = self.raw_digest(digest)?;
-        Ok(self.engine.stat_raw(&raw))
+        Ok(self.engine.stat_for_reading(&raw))
     }
 
     /// Return the high-level [`ObjectState`] (`Present`, `Absent`, or `Erased`) of `digest`.
