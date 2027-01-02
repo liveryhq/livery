@@ -67,7 +67,9 @@ use crate::pack_stage::PackStage;
 use crate::pack_stage::encode_entry;
 use crate::policy::{DurabilityMode, StoragePolicy};
 use crate::recipe::{Recipe, RecipeSegment};
-use crate::records::{SubjectKind, TierListing, Tombstone, WriterLease};
+#[cfg(feature = "fs")]
+use crate::records::WriterLease;
+use crate::records::{SubjectKind, TierListing, Tombstone};
 use crate::sweep::WalkTag;
 use crate::tier::{Grant, SourceLimits, Tier};
 #[cfg(feature = "fs")]
@@ -2190,8 +2192,9 @@ impl ObjectEngine {
         Ok(sealed)
     }
 
-    /// Persist a single remote-fetched verified object locally under a short writer lease
-    /// and `index/seal.lock`, never re-fetching missing parents while holding `seal.lock`.
+    /// Save one object that a source sent and that was verified, under `index/seal.lock`.
+    ///
+    /// It never fetches missing parents, which would wait for the same lock.
     pub(crate) fn persist_fetched_object(
         &self,
         digest: &[u8; DIGEST_SIZE],
@@ -2201,39 +2204,39 @@ impl ObjectEngine {
         if !self.tier.capabilities().conditional_put {
             return Ok(());
         }
-        self.with_writer_lease(|| {
-            if (data.len() as u64) > self.policy.pack_threshold() {
-                return self.with_seal_lock(|| {
-                    self.publish_loose_bytes_locked(digest, data, kind_hint)?;
-                    self.record_published_in_index_locked(
-                        &[],
-                        &[(*digest, data.len() as u64, kind_hint)],
-                        &BTreeSet::new(),
-                        &BTreeSet::new(),
-                        &[],
-                        false,
-                    )
-                });
-            }
-            let entry = encode_entry(&self.policy, *digest, data, kind_hint)?;
-            self.with_seal_lock(|| {
-                let sealed = self.seal_pack_batches_locked(&[vec![entry]], true)?;
-                let new_ver = if data.starts_with(b"\x86\x44SRV1")
-                    && let Ok(v) = Version::decode(data)
-                {
-                    vec![(*digest, v)]
-                } else {
-                    Vec::new()
-                };
+        // Without a writer lease: every file is written under the seal lock, and a sweep takes
+        // that lock before it removes anything.
+        if (data.len() as u64) > self.policy.pack_threshold() {
+            return self.with_seal_lock(|| {
+                self.publish_loose_bytes_locked(digest, data, kind_hint)?;
                 self.record_published_in_index_locked(
-                    &sealed,
                     &[],
+                    &[(*digest, data.len() as u64, kind_hint)],
                     &BTreeSet::new(),
                     &BTreeSet::new(),
-                    &new_ver,
+                    &[],
                     false,
                 )
-            })
+            });
+        }
+        let entry = encode_entry(&self.policy, *digest, data, kind_hint)?;
+        self.with_seal_lock(|| {
+            let sealed = self.seal_pack_batches_locked(&[vec![entry]], true)?;
+            let new_ver = if data.starts_with(b"\x86\x44SRV1")
+                && let Ok(v) = Version::decode(data)
+            {
+                vec![(*digest, v)]
+            } else {
+                Vec::new()
+            };
+            self.record_published_in_index_locked(
+                &sealed,
+                &[],
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &new_ver,
+                false,
+            )
         })
     }
 
@@ -2275,22 +2278,16 @@ impl ObjectEngine {
     }
 
     /// Run `work` while a writer lease keeps a sweep away from staged files.
+    #[cfg(feature = "fs")]
     fn with_writer_lease(&self, work: impl FnOnce() -> Result<()>) -> Result<()> {
         let writer_id = self.random_hex_id(16);
-        #[cfg(feature = "fs")]
-        let (pid, proc_start) = {
-            let p = std::process::id();
-            (u64::from(p), process_start_time(p))
-        };
-        #[cfg(not(feature = "fs"))]
-        let (pid, proc_start) = (1u64, None);
-
+        let process = std::process::id();
         let lease = WriterLease::new(
             &writer_id,
-            pid,
+            u64::from(process),
             self.now_ns(),
             self.random_hex_id(8),
-            proc_start,
+            process_start_time(process),
         )?;
         let lease_rel = format!("index/writers/{writer_id}.cbor");
         self.tier.put(&lease_rel, &lease.encode(), false, None)?;

@@ -128,6 +128,7 @@ fn fetching(c: &mut Criterion) {
                 reader.fetch(*digest, None).unwrap();
             }
         };
+        let together = |reader: Store| reader.fetch_many(&small).unwrap();
         let place = |reader: Store| {
             reader
                 .view(tree, scratch.fresh("view"), &ViewOptions::default())
@@ -137,8 +138,9 @@ fn fetching(c: &mut Criterion) {
             reader.fetch(large, None).unwrap();
         };
         type Work<'a> = &'a dyn Fn(Store);
-        let all: [(&str, Work<'_>); 3] = [
+        let all: [(&str, Work<'_>); 4] = [
             ("50-small-one-by-one", &one_by_one),
+            ("50-small-together", &together),
             ("one-of-32-MiB", &whole),
             ("place-folder-of-201-files", &place),
         ];

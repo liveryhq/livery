@@ -2090,6 +2090,20 @@ class Store:
         An object that the store does not have comes from a mirror or from *origin*.
         """
 
+    def fetch_many(self, digests: Sequence[DigestLike]) -> None:
+        """Bring all of *digests* here, in fewer requests than a `fetch` of each.
+
+        Use it before reading many objects that a mirror has. `get` and `path` then find
+        them here. An object that is here already costs no request.
+
+        Of a chunked file this fetches the recipe and not the chunks.
+
+        Raises:
+            MissingObject: No mirror has one of them. The error names the first. The
+                objects that were fetched before that stay in the store.
+            ErasedObject: One of them was erased.
+        """
+
     def objects(self) -> list[Digest]:
         """Return the digests of all objects in order."""
 

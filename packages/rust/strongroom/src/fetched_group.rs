@@ -1,9 +1,10 @@
 //! Missing objects fetched from sources as a group, in few requests, and saved together.
 //!
 //! [`ObjectEngine::get`] sends a request for each object it fetches and saves each by itself,
-//! which takes a lease, the seal lock and an index update, and makes a file. A checkout knows
-//! beforehand which objects it will read, so it fetches them here first. Objects that lie
-//! close together in a pack of a source come in one request.
+//! which takes the seal lock and an index update, and makes a file. A checkout knows
+//! beforehand which objects it will read, so it fetches them here first, and so does the
+//! caller of `Store::fetch_many`. Objects that lie close together in a pack of a source come
+//! in one request.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};

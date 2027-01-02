@@ -371,16 +371,15 @@ fn an_unchanged_folder_is_saved_with_a_fixed_number_of_locks_and_index_checks() 
 }
 
 #[test]
-fn a_stat_cache_is_not_flushed_and_a_lease_is() {
+fn what_can_be_made_again_is_not_flushed_and_a_lease_is() {
     let dir = TempDir::new("flushed");
     let mut opts = options();
     opts.durability = Some(DurabilityMode::Full);
     let store = Store::create(dir.0.join("s"), Algorithm::Sha256, &opts).unwrap();
     let tier = store.engine().local_tier().unwrap();
-    assert_eq!(
-        tier.durability_of("index/stat/a.cbor"),
-        livery_os::Durability::Os
-    );
+    for key in ["index/stat/a.cbor", "index/extracted/a"] {
+        assert_eq!(tier.durability_of(key), livery_os::Durability::Os, "{key}");
+    }
     for key in [
         "index/writers/a.cbor",
         "index/midx",
