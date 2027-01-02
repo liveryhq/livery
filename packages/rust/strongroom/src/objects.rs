@@ -58,7 +58,7 @@ use crate::midx_store::{
     decode_midx_log, encode_midx_log_delta, fold_midx_streaming, midx_log_valid_len,
 };
 use crate::pack::{
-    MAX_PACK_REF_DEPTH, PackIndex, PackInputEntry, build_pack_and_idx, decode_idx,
+    IdxEntry, MAX_PACK_REF_DEPTH, PackIndex, PackInputEntry, build_pack_and_idx, decode_idx,
     decode_pack_entry_header, decompress_pack_payload_bounded, pack_read_entry_bounded,
     rebuild_idx_from_pack,
 };
@@ -762,11 +762,16 @@ impl PackFileCache {
     }
 }
 
-type SourcePackRecord = (String, Arc<PackIndex>, Arc<[u64]>);
+pub(crate) type SourcePackRecord = (String, Arc<PackIndex>, Arc<[u64]>);
 
 /// Shortest time between two reads of the `listing.cbor` of one source. An object that the
 /// known packs do not hold can be in a pack published since the last read.
 const LISTING_REFRESH_NS: u64 = 5_000_000_000;
+
+/// How long after a failed save no group of objects is fetched. Each group could bring up to
+/// one pack that is thrown away.
+#[cfg(feature = "fs")]
+const SAVE_RETRY_NS: u64 = 60_000_000_000;
 
 /// Deepest chain of `Span` segments that a recipe read follows.
 pub(crate) const MAX_RECIPE_DEPTH: usize = 64;
@@ -779,13 +784,20 @@ struct SourceListing {
 }
 
 /// The packs of one source whose index could be read.
-struct SourcePacks {
-    packs: Vec<SourcePackRecord>,
+pub(crate) struct SourcePacks {
+    pub(crate) packs: Vec<SourcePackRecord>,
     /// Why the last damaged pack index could not be decoded.
     damaged: Option<String>,
     /// The error of a pack index that the source did not send. Another read can succeed, so
     /// the packs are not kept.
     unread: Option<StoreError>,
+}
+
+/// Where an object is in a pack of a source.
+pub(crate) struct RemoteSpan {
+    pub(crate) row: IdxEntry,
+    /// How many bytes to read at `row.offset`. They hold the entry.
+    pub(crate) length: u64,
 }
 
 /// What kept sources from answering for an object.
@@ -819,7 +831,7 @@ const fn max_entry_span(plain_size: u64) -> u64 {
 }
 
 /// Return `true` when no response came back at all, so another request would fail too.
-fn is_connection_failure(err: &StoreError) -> bool {
+pub(crate) fn is_connection_failure(err: &StoreError) -> bool {
     matches!(err, StoreError::Unreachable { status: None, .. })
 }
 
@@ -835,7 +847,7 @@ enum PackSearch {
 
 /// What the manifest of a source says about it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum SourceIdentity {
+pub(crate) enum SourceIdentity {
     /// The source is this store.
     Same,
     /// The source is another store.
@@ -895,6 +907,9 @@ pub(crate) struct ObjectEngine {
     dag_state: Mutex<DagState>,
     pack_cache: Mutex<PackFileCache>,
     source_cache: Mutex<SourceIndexCache>,
+    /// When saving a fetched group failed last, and 0 before that.
+    #[cfg(feature = "fs")]
+    failed_save_ns: AtomicU64,
 }
 
 /// Limits an engine works under.
@@ -977,6 +992,8 @@ impl ObjectEngine {
             dag_state: Mutex::new(DagState::default()),
             pack_cache: Mutex::new(PackFileCache::default()),
             source_cache: Mutex::new(SourceIndexCache::default()),
+            #[cfg(feature = "fs")]
+            failed_save_ns: AtomicU64::new(0),
         };
         engine.check_local_sources()?;
         let _ = engine.refresh_midx_view();
@@ -1285,7 +1302,7 @@ impl ObjectEngine {
     }
 
     /// Return what is known about the identity of a source, asking it on first use.
-    fn source_identity(
+    pub(crate) fn source_identity(
         &self,
         source_idx: usize,
         source: &dyn Tier,
@@ -2220,6 +2237,19 @@ impl ObjectEngine {
         })
     }
 
+    #[cfg(feature = "fs")]
+    pub(crate) fn note_failed_save(&self) {
+        self.failed_save_ns.store(self.now_ns(), Ordering::Relaxed);
+    }
+
+    /// Whether a fetched group could not be saved in the last [`SAVE_RETRY_NS`].
+    #[cfg(feature = "fs")]
+    pub(crate) fn failed_to_save_lately(&self) -> bool {
+        let failed = self.failed_save_ns.load(Ordering::Relaxed);
+        let age = self.now_ns().checked_sub(failed);
+        failed != 0 && age.is_some_and(|age| age < SAVE_RETRY_NS)
+    }
+
     /// Save the chunks and recipes in `stage`, which sources sent and which were verified, and
     /// leave it empty. An object that was erased meanwhile is left out.
     #[cfg(feature = "fs")]
@@ -2973,7 +3003,7 @@ impl ObjectEngine {
     ///
     /// A pack index that cannot be read hides only its own pack. A listing that could not be
     /// read is an error and is not kept, so the next call reads it again.
-    fn source_packs(
+    pub(crate) fn source_packs(
         &self,
         source_idx: usize,
         source: &dyn Tier,
@@ -3098,7 +3128,7 @@ impl ObjectEngine {
     ///
     /// A source that lists its own keys answers from live state and is always asked again. A
     /// static `listing.cbor` is read at most once in [`LISTING_REFRESH_NS`].
-    fn may_refresh_listing(&self, source_idx: usize, source: &dyn Tier) -> bool {
+    pub(crate) fn may_refresh_listing(&self, source_idx: usize, source: &dyn Tier) -> bool {
         source.capabilities().list_prefix || self.is_listing_old(source_idx)
     }
 
@@ -3118,24 +3148,17 @@ impl ObjectEngine {
             })
     }
 
-    #[expect(clippy::too_many_arguments)]
-    fn read_remote_pack_entry(
+    /// Return where the entry of `digest` is in a pack of a source, or `None` when the pack
+    /// does not have it.
+    pub(crate) fn remote_pack_span(
         &self,
         source_idx: usize,
         source: &dyn Tier,
-        pack_key: &str,
-        idx: &PackIndex,
-        sorted_offsets: &[u64],
+        pack: &SourcePackRecord,
         digest: &[u8; DIGEST_SIZE],
         grant: Option<&Grant>,
-        depth: usize,
-    ) -> Result<Option<(Vec<u8>, u8)>> {
-        if depth > MAX_PACK_REF_DEPTH {
-            return Err(StoreError::format(
-                FormatErrorKind::MaxDepth,
-                "remote pack delta reference chain exceeds maximum depth",
-            ));
-        }
+    ) -> Result<Option<RemoteSpan>> {
+        let (pack_key, idx, sorted_offsets) = pack;
         let Some(row) = idx.lookup(digest) else {
             return Ok(None);
         };
@@ -3164,8 +3187,38 @@ impl ObjectEngine {
                 ),
             ));
         }
-        let length = length.min(max_entry_span(row.plain_size));
-        let raw = source.get_range(pack_key, row.offset, length, grant)?;
+        Ok(Some(RemoteSpan {
+            row,
+            length: length.min(max_entry_span(row.plain_size)),
+        }))
+    }
+
+    /// Read and verify the entry of `digest` in a pack of a source. `read` returns the bytes
+    /// of the pack at an offset and of a length.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn read_remote_pack_entry(
+        &self,
+        source_idx: usize,
+        source: &dyn Tier,
+        pack: &SourcePackRecord,
+        digest: &[u8; DIGEST_SIZE],
+        grant: Option<&Grant>,
+        read: &dyn Fn(u64, u64) -> Result<Vec<u8>>,
+        depth: usize,
+    ) -> Result<Option<(Vec<u8>, u8)>> {
+        if depth > MAX_PACK_REF_DEPTH {
+            return Err(StoreError::format(
+                FormatErrorKind::MaxDepth,
+                "remote pack delta reference chain exceeds maximum depth",
+            ));
+        }
+        let Some(RemoteSpan { row, length }) =
+            self.remote_pack_span(source_idx, source, pack, digest, grant)?
+        else {
+            return Ok(None);
+        };
+        let pack_key = &pack.0;
+        let raw = read(row.offset, length)?;
         let hdr = decode_pack_entry_header(&raw, 0, None)?;
         if hdr.encoding != row.encoding || hdr.plain_size != row.plain_size {
             return Err(StoreError::format(
@@ -3198,11 +3251,10 @@ impl ObjectEngine {
                 self.read_remote_pack_entry(
                     source_idx,
                     source,
-                    pack_key,
-                    idx,
-                    sorted_offsets,
+                    pack,
                     &ref_d,
                     grant,
+                    read,
                     depth + 1,
                 )?
                 .map(|(b, _)| b)
@@ -3269,10 +3321,9 @@ impl ObjectEngine {
             }
             failures.record(err)?;
         }
-        for (pack_key, idx, offsets) in packs {
-            match self.read_remote_pack_entry(
-                source_idx, source, &pack_key, &idx, &offsets, digest, grant, 0,
-            ) {
+        for pack in packs {
+            let read = |offset, length| source.get_range(&pack.0, offset, length, grant);
+            match self.read_remote_pack_entry(source_idx, source, &pack, digest, grant, &read, 0) {
                 Ok(Some((data, kind_hint))) => return Ok(PackSearch::Found(data, kind_hint)),
                 Ok(None) => {}
                 Err(StoreError::MissingObject { .. }) => outcome = PackSearch::Stale,

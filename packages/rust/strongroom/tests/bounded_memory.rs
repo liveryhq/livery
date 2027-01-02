@@ -8,8 +8,8 @@ use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use livery_strongroom::{
-    Algorithm, CollectOptions, CompactOptions, DurabilityMode, NamespaceConfig, StoragePolicy,
-    Store, StoreOptions, SweepOptions,
+    Algorithm, CollectOptions, CompactOptions, DurabilityMode, FillPolicy, FolderSource,
+    NamespaceConfig, Source, StoragePolicy, Store, StoreOptions, SweepOptions, ViewOptions,
 };
 
 struct PeakAlloc;
@@ -126,6 +126,24 @@ fn a_large_file_takes_memory_for_a_pack_or_two() {
         peak < 2 * target + 3 * MIB,
         "compact: {peak} bytes for a file of {file_size}"
     );
+
+    store.write_listing("listing.cbor", true).unwrap();
+    options.sources = vec![Source::Folder(FolderSource::new(
+        store.root(),
+        FillPolicy::Copy,
+    ))];
+    let far = Store::create(dir.join("far"), Algorithm::Sha256, &options).unwrap();
+    let peak = peak_of(|| {
+        far.view(tree, dir.join("view"), &ViewOptions::default())
+            .unwrap();
+    });
+    // Each of four workers has a part of a pack, and the packs are as large as above. One more
+    // pack is about to be saved.
+    assert!(
+        peak < 7 * target,
+        "checkout: {peak} bytes for a file of {file_size}"
+    );
+    drop(far);
     drop(store);
-    fs::remove_dir_all(&dir).unwrap();
+    livery_os::remove_sealed_all(&dir).unwrap();
 }
