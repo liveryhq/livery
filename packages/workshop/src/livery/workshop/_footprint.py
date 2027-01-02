@@ -254,7 +254,7 @@ def encode_footprint_cbor(fp: Footprint) -> bytes:
     Stores raw 32-byte `bstr(32)` SHA-256 digests and sorted `dists`,
     `native_tools`, and `env_keys` name lists without version strings.
     """
-    from livery.strongroom import cbor
+    from livery import cbor
 
     paths = PathTable()
     digests: list[bytes | str] = []
@@ -309,7 +309,7 @@ def encode_footprint_cbor(fp: Footprint) -> bytes:
 
 def decode_footprint_cbor(raw: bytes) -> Footprint:
     """Decode `Footprint` v2 CBOR bytes produced by `encode_footprint_cbor`."""
-    from livery.strongroom import cbor
+    from livery import cbor
 
     decoded = cbor.decode(raw)
     if not isinstance(decoded, dict):

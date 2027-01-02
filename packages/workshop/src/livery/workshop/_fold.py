@@ -1177,7 +1177,7 @@ def union_cbor_part_bundles(
     platform: str, shards: Sequence[bytes | Mapping[str, Any]]
 ) -> bytes:
     """Union the shards' CBOR part bundles, opening a unit only when two hold it."""
-    from livery.strongroom import cbor
+    from livery import cbor
     from livery.workshop._local_strongroom import to_cbor_value
     from livery.workshop._sealed import opened, seal_bundle, sealed
 

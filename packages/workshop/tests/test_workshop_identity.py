@@ -127,3 +127,27 @@ def test_a_members_facts_come_from_its_contract_and_the_projects(
         'name = "acme-brand"\ndescription = "The brand."\n',
     )
     assert package_facts(tmp_path, variant)["package_description"] == "The brand."
+
+
+def test_a_member_used_from_its_release_stays_out_of_the_uv_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop import _entry
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["python"]\n'
+    )
+    _member(tmp_path, "codec", 'name = "acme-codec"\nuse-release = true\n')
+    _member(tmp_path, "store", 'name = "acme-store"\n')
+    listed = {entry["name"]: entry for entry in roster(tmp_path)}
+    assert listed["acme-codec"]["released"] is True
+    assert "released" not in listed["acme-store"]
+    # It still has the language, so the checkers still read its files.
+    assert listed["acme-codec"]["dev"] == "acme-codec"
+    # No install builds it, so no install has to leave its build out.
+    monkeypatch.setattr(
+        _entry,
+        "native_member_paths",
+        lambda _root: frozenset({"packages/codec", "packages/store"}),
+    )
+    assert _entry.native_members(tmp_path) == ("acme-store",)

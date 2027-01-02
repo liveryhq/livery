@@ -10,7 +10,6 @@ resolution-markers = [
 [manifest]
 members = [
     "livery",
-    "livery-cbor",
     "livery-ci",
     "livery-extensions-agents",
     "livery-extensions-astro",
@@ -1139,7 +1138,6 @@ default-groups = ["dev", "docs"]
 [package.dev-dependencies]
 dev = [
     { name = "coverage" },
-    { name = "livery-cbor" },
     { name = "livery-ci" },
     { name = "livery-extensions-agents", extra = ["test"] },
     { name = "livery-extensions-astro", extra = ["test"] },
@@ -1207,7 +1205,6 @@ docs = [
 [package.metadata.requires-dev]
 dev = [
     { name = "coverage", specifier = ">=7.13" },
-    { name = "livery-cbor", editable = "packages/python/cbor" },
     { name = "livery-ci", editable = "packages/ci" },
     { name = "livery-extensions-agents", extras = ["test"], editable = "packages/extensions/agents" },
     { name = "livery-extensions-astro", extras = ["test"], editable = "packages/extensions/astro" },
@@ -1273,7 +1270,13 @@ docs = [
 [[package]]
 name = "livery-cbor"
 version = "0.1.0"
-source = { editable = "packages/python/cbor" }
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/24/c1/e2a43bea8cc73a1e70a7e69d8dc5e9f03b2239b46ce491711278178a9004/livery_cbor-0.1.0.tar.gz", hash = "sha256:79c734cf1f1ec43200b0e9863be800153d4b47f3f32c0ef6546c2a6b044d1e08", size = 39204, upload-time = "2026-12-31T06:08:06.621Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4e/eb/afdf0597d36197932e6b1c1b0054b116c62c1a57a1d399669eac69ebe184/livery_cbor-0.1.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:579b54f9ee4b14c532d5611eaf7cc3090ce46fd797413a9ad46e236e89765025", size = 323803, upload-time = "2026-12-31T06:08:03.994Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/c4/31d23bb192107f9957281a990ab3fbe1f7240e3617a6bd6fade7cc0081e7/livery_cbor-0.1.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:5de597f26540cad358451b11ef5e98c963ff11795e169642c2a3027f11f1b9d7", size = 379709, upload-time = "2026-12-31T06:08:04.947Z" },
+    { url = "https://files.pythonhosted.org/packages/48/0b/7334c2fb54c7cee5ce2f5d89f71468a0f59238255bf6f3745bb1ff1ec441/livery_cbor-0.1.0-cp311-abi3-win_amd64.whl", hash = "sha256:24134f77445e1e2e70ac73015f88a1a56abcfe7ece3ff0a6548de500c51b7d2d", size = 236317, upload-time = "2026-12-31T06:08:05.793Z" },
+]
 
 [[package]]
 name = "livery-ci"
@@ -2697,6 +2700,7 @@ name = "livery-workshop"
 version = "0.25.0"
 source = { editable = "packages/workshop" }
 dependencies = [
+    { name = "livery-cbor" },
     { name = "livery-ci" },
     { name = "livery-footman" },
     { name = "livery-forge" },
@@ -2759,6 +2763,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "livery-cbor", specifier = ">=0.1.0,<0.2.0a0" },
     { name = "livery-ci", editable = "packages/ci" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-forge", editable = "packages/forge" },

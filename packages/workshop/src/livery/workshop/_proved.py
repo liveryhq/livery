@@ -15,7 +15,7 @@ the run metadata, and the fingerprint of what the step read (its matched
 files, pinned tool versions, and declared options).
 
 Concurrent writers targeting the same ref (such as shards of one
-platform leg) combine through compare-and-swap with `merge_unit_files`,
+platform leg) combine through compare-and-swap with `merge_unit_rows`,
 so both writers land and per-fingerprint verdict counts accumulate
 instead of clobbering one another.
 """
@@ -1446,7 +1446,7 @@ class HermeticDescriptor:
         """Encode as canonical deterministic CBOR (`schema = 1`)."""
         if self._cached_cbor:
             return self._cached_cbor
-        from livery.strongroom import cbor
+        from livery import cbor
 
         doc: dict[str, Any] = {
             "schema": HERMETIC_SCHEMA,
@@ -1489,7 +1489,7 @@ class HermeticDescriptor:
     @classmethod
     def decode_cbor(cls, raw: bytes) -> HermeticDescriptor:
         """Decode deterministic CBOR bytes produced by `encode_cbor`."""
-        from livery.strongroom import cbor
+        from livery import cbor
 
         decoded = cbor.decode(raw)
         if not isinstance(decoded, dict):
@@ -1838,7 +1838,7 @@ def _decode_hermetic_ring_cbor(raw: bytes | None) -> list[bytes]:
     """Decode ``hermetic/_ring.cbor`` MRU list of `bstr(32)` `hermetic_fp`s."""
     if not raw:
         return []
-    from livery.strongroom import cbor
+    from livery import cbor
 
     with contextlib.suppress(Exception):
         loaded = cbor.decode(raw)
@@ -1857,7 +1857,7 @@ def _update_hermetic_ring(
     limit: int = HERMETIC_RING_LIMIT,
 ) -> tuple[list[bytes], bytes]:
     """Prepend *touched_fps* (newest last -> first in MRU) capped at *limit*."""
-    from livery.strongroom import cbor
+    from livery import cbor
 
     prev = _decode_hermetic_ring_cbor(existing_ring_bytes)
     if not prev:
@@ -2228,7 +2228,7 @@ class UnitRow:
 
     def encode_cbor(self) -> bytes:
         """Encode as compact deterministic CBOR (`schema = 2`, <=250B for 3 rows)."""
-        from livery.strongroom import cbor
+        from livery import cbor
 
         canonical_unit = self.unit or unit_id(self.step, self.target)
         base_when = self.entries[0].when if self.entries else ""
@@ -2366,7 +2366,7 @@ class UnitRow:
         descriptor_loader: Callable[[bytes], HermeticDescriptor | None] | None = None,
     ) -> UnitRow:
         """Decode compact deterministic CBOR bytes produced by `encode_cbor`."""
-        from livery.strongroom import cbor
+        from livery import cbor
 
         decoded = cbor.decode(raw)
         if not isinstance(decoded, dict):
@@ -2587,15 +2587,9 @@ def _decode_any_unit_row(
     )
 
 
-def _decode_any_footprint_blob(raw: bytes | str) -> Footprint:
-    """Decode either a `Footprint` v2 CBOR blob or a legacy JSON footprint blob."""
-    if isinstance(raw, str):
-        parsed = json.loads(raw)
-        if not isinstance(parsed, Mapping):
-            raise ValueError("footprint JSON root must be an object")
-        return decode_footprint_blob(parsed)
-    stripped = raw.lstrip()
-    if stripped.startswith(b"{"):
+def _decode_any_footprint_blob(raw: bytes) -> Footprint:
+    """Decode a `Footprint` v2 CBOR blob, or a footprint blob stored as JSON."""
+    if raw.lstrip().startswith(b"{"):
         parsed = json.loads(raw.decode("utf-8"))
         if not isinstance(parsed, Mapping):
             raise ValueError("footprint JSON root must be an object")
@@ -2608,18 +2602,6 @@ def _decode_unit_row_for_series(raw: bytes) -> dict[str, Any]:
     row = _decode_any_unit_row(raw)
     stamp = row.latest.when if row.latest is not None else ""
     return {**row.to_dict(), "schema": SCHEMA, "when": stamp}
-
-
-def _decode_blob_for_series(name: str, raw: bytes) -> str:
-    """Decode a CBOR or legacy JSON ``reads/*`` or ``hermetic/*`` blob to JSON."""
-    if name == HERMETIC_RING_BLOB:
-        ring = _decode_hermetic_ring_cbor(raw)
-        return json.dumps([fp.hex() for fp in ring])
-    if name.startswith(HERMETIC_PREFIX):
-        return json.dumps(HermeticDescriptor.decode_cbor(raw).to_dict(), sort_keys=True)
-    if name.endswith(".json") or raw.lstrip().startswith(b"{"):
-        return raw.decode("utf-8")
-    return json.dumps(decode_footprint_cbor(raw).to_dict(), sort_keys=True)
 
 
 @dataclass(frozen=True)
@@ -2990,7 +2972,6 @@ FAMILY: git.Keyed = git.Keyed(
     holds_rows=False,
     blobs=(READS_PREFIX, HERMETIC_PREFIX),
     decode_row=_decode_unit_row_for_series,
-    decode_blob=_decode_blob_for_series,
 )
 
 #: The local desk series: rows written locally on a machine, never pushed.
@@ -3002,7 +2983,6 @@ LOCAL: git.Series = git.Series(
     schema=SCHEMA,
     blobs=(READS_PREFIX, HERMETIC_PREFIX),
     decode_row=_decode_unit_row_for_series,
-    decode_blob=_decode_blob_for_series,
 )
 
 #: Shadow comparison series: one compact row per CI leg recording where the
@@ -3470,38 +3450,6 @@ def merge_unit_rows(
     )
 
 
-def merge_unit_files(
-    existing: dict[str, str],
-    incoming: dict[str, str],
-    *,
-    keep: int = KEEP_READ_SETS,
-) -> dict[str, str]:
-    """Combine *existing* and *incoming* JSON-rendered unit files for CAS retry."""
-    merged = dict(existing)
-    for name, raw_new in incoming.items():
-        if _is_non_row_blob(name) or name not in merged:
-            merged[name] = raw_new
-            continue
-        try:
-            old_data = json.loads(merged[name])
-            new_data = json.loads(raw_new)
-        except ValueError:
-            merged[name] = raw_new
-            continue
-        if not isinstance(old_data, dict) or not isinstance(new_data, dict):
-            merged[name] = raw_new
-            continue
-        old_row = UnitRow.from_dict(old_data)
-        new_row = UnitRow.from_dict(new_data)
-        combined = merge_unit_rows(old_row, new_row, keep=keep)
-        stamp = max(str(old_data.get("when", "")), str(new_data.get("when", "")))
-        merged[name] = json.dumps(
-            {**combined.to_dict(), "schema": SCHEMA, "when": stamp},
-            sort_keys=True,
-        )
-    return merged
-
-
 def _is_non_row_blob(name: str) -> bool:
     """Whether *name* on a proved ref is a `reads/` or `hermetic/` blob."""
     return name.startswith((READS_PREFIX, HERMETIC_PREFIX))
@@ -3889,10 +3837,6 @@ def _lookup_footprint_in_rows(found: git.Rows, digest: str) -> ItemReadSet | Non
         if raw_b is not None:
             with contextlib.suppress(Exception):
                 return _decode_any_footprint_blob(raw_b)
-        text = found.blobs.get(bname)
-        if text is not None:
-            with contextlib.suppress(Exception):
-                return _decode_any_footprint_blob(text)
     return None
 
 
@@ -4094,10 +4038,10 @@ def item_read_details(
             for entry in unit_row.entries:
                 decoded = None
                 if entry.read_set:
-                    text = local_blobs.get(read_set_blob_name(entry.read_set))
-                    if text is not None:
+                    raw = local_blobs.get(read_set_blob_name(entry.read_set))
+                    if raw is not None:
                         with contextlib.suppress(Exception):
-                            decoded = _decode_any_footprint_blob(text)
+                            decoded = _decode_any_footprint_blob(raw)
                 matched.append(("local", "local", unit_row, entry, decoded))
     matched.sort(key=lambda rec: (rec[3].when, rec[0], rec[1]), reverse=True)
     return tuple(matched), ""
@@ -4325,10 +4269,10 @@ def collect_flaky_records(
                     continue
                 decoded: ItemReadSet | None = None
                 for bname in (cbor_blob, legacy_blob):
-                    text, why = series.file(target_store, bname)
-                    if not why and text is not None:
+                    raw, why = series.file_bytes(target_store, bname)
+                    if not why and raw is not None:
                         with contextlib.suppress(Exception):
-                            decoded = _decode_any_footprint_blob(text)
+                            decoded = _decode_any_footprint_blob(raw)
                         if decoded is not None:
                             break
                 blob_cache[cache_key] = decoded
@@ -6025,7 +5969,7 @@ def lookup_proved_item_rows(
                 bpath.removeprefix(READS_PREFIX)
                 .removesuffix(".cbor")
                 .removesuffix(".json")
-                for bpath in (blobs_found.blob_bytes or blobs_found.blobs)
+                for bpath in blobs_found.blob_bytes
                 if bpath.startswith(READS_PREFIX)
             }
             for digest in seen_digests:
@@ -9425,7 +9369,7 @@ def affected_recorded_items(
     """
     if not changed_paths:
         return {}, ""
-    from livery.strongroom import cbor
+    from livery import cbor
     from livery.workshop._ci_context import state_store
 
     changed_set = frozenset(clean_relpath(p) for p in changed_paths if p)
@@ -9507,7 +9451,7 @@ def affected_recorded_items(
                             rows=tuple(
                                 git.Row(name=r.unit, data=r.to_dict()) for r in sr_rows
                             ),
-                            blobs=sr_blobs,
+                            blob_bytes=sr_blobs,
                         ),
                         hits,
                     )
@@ -10398,7 +10342,7 @@ def _decode_part_blob_any(raw: bytes | str) -> Mapping[str, Any] | None:
             return None
         return parsed if isinstance(parsed, Mapping) else None
     with contextlib.suppress(Exception):
-        from livery.strongroom import cbor
+        from livery import cbor
 
         decoded = cbor.decode(raw)
         if isinstance(decoded, Mapping):
@@ -10438,7 +10382,7 @@ def _restamp_part_blob_any(raw: bytes | str, promoted_since: str) -> bytes | str
         encoded_json = json.dumps(stamped, sort_keys=True)
         return encoded_json if isinstance(raw, str) else encoded_json.encode()
     with contextlib.suppress(Exception):
-        from livery.strongroom import cbor
+        from livery import cbor
 
         decoded = cbor.decode(raw)
         if isinstance(decoded, Mapping):

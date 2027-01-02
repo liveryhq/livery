@@ -195,10 +195,10 @@ def test_the_affected_lookup_decodes_only_a_footprint_that_may_name_a_change(
     ]
     assert write_observations(work, rows, base=PROVED_MAIN, leg=leg, store=store) == ""
 
-    decoded: list[bytes | str] = []
+    decoded: list[bytes] = []
     decode = _proved._decode_any_footprint_blob
 
-    def counted(raw: bytes | str) -> ItemReadSet:
+    def counted(raw: bytes) -> ItemReadSet:
         decoded.append(raw)
         return decode(raw)
 

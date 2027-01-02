@@ -1171,3 +1171,33 @@ def test_pep735_dependency_groups_in_sparse_fallback_and_write_test_requirements
     monkeypatch.setattr(_lifecycle, "declared_test_requirements", _declared)
     assert write_test_requirements(tmp_path) == []
     assert called == ["packages/dep"]
+
+
+def test_a_member_used_from_its_release_is_no_sibling_of_the_others(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._packages import neighbours
+
+    skip_unless_installed("python")
+    _forge_stub(tmp_path)
+    _package(tmp_path, "low")
+    _sourced(tmp_path, "low", "livery/low/__init__.py", "")
+    _package(tmp_path, "high")
+    _sourced(tmp_path, "high", "livery/high/__init__.py", "import livery.low\n")
+    pyproject = tmp_path / "packages" / "high" / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text().replace(
+            "dependencies = []", 'dependencies = ["livery-low>=0.1.0"]'
+        )
+    )
+    high = next(p for p in discover_packages(tmp_path) if p.path == "packages/high")
+    assert [edge.path for edge in high.depends] == ["packages/low"]
+
+    contract = tmp_path / "packages" / "low" / "workshop.toml"
+    had = contract.read_text() if contract.is_file() else ""
+    contract.write_text(f"use-release = true\n{had}")
+    packages = discover_packages(tmp_path)
+    high = next(p for p in packages if p.path == "packages/high")
+    assert high.depends == ()
+    assert neighbours(packages).owner_of("livery.low") == ""
+    assert neighbours(packages).owner_of("livery.high") == "packages/high"

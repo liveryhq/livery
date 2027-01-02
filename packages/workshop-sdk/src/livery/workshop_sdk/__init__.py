@@ -171,6 +171,7 @@ if TYPE_CHECKING:
     )
     from livery.workshop_sdk._packages import nearest_extensions as nearest_extensions
     from livery.workshop_sdk._packages import order_topologically as order_topologically
+    from livery.workshop_sdk._packages import own_source_env as own_source_env
     from livery.workshop_sdk._packages import release_tag as release_tag
     from livery.workshop_sdk._path import normalize_relpath as normalize_relpath
     from livery.workshop_sdk._path import validate_series_name as validate_series_name
@@ -484,6 +485,7 @@ __all__ = [
     "open_toml",
     "optional_check_legs",
     "order_topologically",
+    "own_source_env",
     "package_directories",
     "package_file_bytes",
     "package_roots",
@@ -706,6 +708,7 @@ _EXPORTS: dict[str, str] = {
     "open_toml": "livery.workshop_sdk._toml_files",
     "optional_check_legs": "livery.workshop_sdk._ci",
     "order_topologically": "livery.workshop_sdk._packages",
+    "own_source_env": "livery.workshop_sdk._packages",
     "package_directories": "livery.workshop_sdk._workspace",
     "package_file_bytes": "livery.workshop_sdk._workspace",
     "package_roots": "livery.workshop_sdk._workspace",

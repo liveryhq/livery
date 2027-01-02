@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import hashlib
 import importlib.metadata
@@ -198,13 +199,17 @@ def write_stamp(
 
 
 def compiled_extensions(package: Any) -> tuple[Path, ...]:
-    """Existing compiled ``.so`` / ``.pyd`` binaries installed for *package*."""
+    """Existing compiled ``.so`` / ``.pyd`` binaries of *package*'s source.
+
+    For a package the others use from its release, the environment holds
+    that release, so only the binaries in the package's directory count.
+    """
     pkg_dir = _ci.pkg_dir_for(package)
     found: dict[str, Path] = {}
-    try:
-        dist = importlib.metadata.distribution(str(package.name))
-    except importlib.metadata.PackageNotFoundError:
-        dist = None
+    dist: importlib.metadata.Distribution | None = None
+    if not package.use_release:
+        with contextlib.suppress(importlib.metadata.PackageNotFoundError):
+            dist = importlib.metadata.distribution(str(package.name))
     if dist is not None:
         for entry in dist.files or ():
             if entry.suffix.lower() in COMPILED_SUFFIXES:
@@ -284,7 +289,11 @@ def stale_reasons(
 def rebuild_editable(
     root: Path, package: Any, *, instrument_coverage: bool = False
 ) -> None:
-    """Reinstall *package* in editable mode against the workspace's ``.venv``."""
+    """Reinstall *package* in editable mode against the workspace's ``.venv``.
+
+    A package the others use from its release is built in its own source
+    directory and not installed, so the environment keeps the release.
+    """
     pkg = _ci.as_package_shim(package, root)
     env = dict(rust.rust_env(root, packages=(pkg,)))
     venv_dir = root / ".venv"
@@ -300,12 +309,21 @@ def rebuild_editable(
             env["RUSTFLAGS"] = f"{existing} -C instrument-coverage".strip()
         env.setdefault("LLVM_PROFILE_FILE", os.devnull)
     render_uv_cache_keys(root, pkg)
-    args = ["sync", "--project", str(root)]
-    if (root / "uv.lock").is_file():
-        args.append("--locked")
-    args.extend(["--inexact", "--reinstall-package", pkg.name])
-    rel_cwd = _rel_target_for(root)
-    res = exec_tool(ExecRequest(argv=("uv", *args), cwd=rel_cwd, env=env))
+    argv: tuple[str, ...]
+    if pkg.use_release:
+        # maturin refuses to start outside an environment, also when it
+        # installs nothing into it.
+        env.setdefault("VIRTUAL_ENV", str(venv_dir))
+        argv = (sys.executable, "-m", "maturin", "develop", "--skip-install")
+        rel_cwd = pkg.path
+    else:
+        args = ["sync", "--project", str(root)]
+        if (root / "uv.lock").is_file():
+            args.append("--locked")
+        args.extend(["--inexact", "--reinstall-package", pkg.name])
+        argv = ("uv", *args)
+        rel_cwd = _rel_target_for(root)
+    res = exec_tool(ExecRequest(argv=argv, cwd=rel_cwd, env=env))
     code, stdout, stderr = res.exit_code, res.stdout_text, res.stderr_text
     if code != 0:
         fail(

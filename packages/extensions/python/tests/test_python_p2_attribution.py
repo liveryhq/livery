@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -313,3 +314,64 @@ def test_attribute_session_verdicts_and_pooled_attribution(
         "packages/forge": "unfinished",
         "packages/extensions/nanobind": "red",
     }
+
+
+def test_a_released_member_s_tests_import_its_source_in_a_session_of_their_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One session imports one copy of a module, so the two never share one."""
+    import os
+    from dataclasses import replace
+
+    plain, codec = _make_pkgs(tmp_path)
+    codec = replace(codec, use_release=True)
+    source = str(codec.directory / "src")
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setattr("livery.workshop._ci_context.ci_run", lambda: None)
+    sessions: list[tuple[tuple[str, ...], str]] = []
+    items: list[tuple[str, ...]] = []
+
+    def _items(*_args: str, dirs: tuple[str, ...], **_options: object) -> list[str]:
+        items.append(dirs)
+        return []
+
+    monkeypatch.setattr(
+        "livery.workshop._queries.answer",
+        lambda _r, q: _items if q == _backend.ITEM_RUNNER else None,
+    )
+
+    def _opts(**options: Any) -> Any:
+        def _call(*args: str) -> object:
+            dirs = tuple(arg for arg in args if arg.startswith("packages/"))
+            sessions.append((dirs, options["env"].get("PYTHONPATH", "")))
+            return SimpleNamespace(code=0, stdout="", stderr="")
+
+        return _call
+
+    monkeypatch.setattr(_backend, "pytest", SimpleNamespace(opts=_opts))
+
+    # A filtered run is one session, so each package gets its own.
+    _backend.run_test("-k", "x", packages=(plain, codec), root=tmp_path)
+    assert sessions == [
+        ((f"{plain.path}/tests",), ""),
+        ((f"{codec.path}/tests",), source),
+    ]
+
+    # A test named on the command line decides for its session.
+    named = codec.directory / "tests" / "test_named.py"
+    named.write_text("")
+    target = f"{codec.path}/tests/test_named.py"
+    sessions.clear()
+    _backend.run_test(target, packages=(plain, codec), root=tmp_path)
+    assert sessions == [((target,), source)]
+    other = f"{plain.path}/tests"
+    sessions.clear()
+    _backend.run_test(other, packages=(plain, codec), root=tmp_path)
+    assert sessions == [((other,), "")]
+
+    # With no filter its files run one process each, whatever it selects.
+    sessions.clear()
+    _backend.run_test(packages=(replace(codec, test_selection="off"),), root=tmp_path)
+    assert sessions == []
+    assert items == [(f"{codec.path}/tests",)]
+    assert os.environ.get("PYTHONPATH") is None

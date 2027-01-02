@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -102,6 +103,11 @@ class Package:
             from the package's contract; empty inherits root ``[ci] runners``.
         test_routes: Per-test-file runner routing overrides declared under
             ``[[ci.test-routes]]``; empty when absent.
+        use_release: Whether the workspace's other packages use the
+            package's released distribution, as they use any package
+            from a registry, instead of its source here. The package is
+            then no sibling to them: no edge of the graph leads to it,
+            and only its own tests import its source.
     """
 
     directory: Path
@@ -124,6 +130,7 @@ class Package:
     platform_neutral: bool | None = None
     runners: tuple[str, ...] = ()
     test_routes: tuple[TestRoute, ...] = ()
+    use_release: bool = False
     contract_depends: tuple[Edge, ...] = ()
 
     @property
@@ -252,6 +259,25 @@ class Neighbours:
                 return owner
             prefix = prefix.rpartition(".")[0]
         return ""
+
+
+def own_source_env(
+    env: Mapping[str, str], packages: Iterable[Package]
+) -> dict[str, str]:
+    """*env* in which python imports the source of *packages*, not their release.
+
+    For each of *packages* the workspace uses from its release
+    (``use-release = true``), its ``src`` directory goes first on
+    ``PYTHONPATH``, before the environment's installed distributions.
+    Whatever runs such a package's own tests or checks starts its process
+    with this environment. Any other package is installed from its source,
+    so it changes nothing.
+    """
+    sources = [str(pkg.directory / "src") for pkg in packages if pkg.use_release]
+    if not sources:
+        return dict(env)
+    prior = [item for item in env.get("PYTHONPATH", "").split(os.pathsep) if item]
+    return {**env, "PYTHONPATH": os.pathsep.join(dict.fromkeys((*sources, *prior)))}
 
 
 def release_tag(tag: str) -> tuple[str, str] | None:

@@ -188,7 +188,8 @@ def raise_floors(package: Package, floors: Mapping[str, str]) -> list[str]:
     ``pyproject.toml``, ``"<name>>=<floor>"`` wherever the file
     declares it (its dependencies, its extras, its groups), takes that
     version. Empty for no floors, and for a pyproject that names none of
-    them.
+    them. A member the others use from its release keeps its floor: no
+    registry has the new version before the release that raises it.
     """
     if not floors:
         return []
@@ -197,7 +198,9 @@ def raise_floors(package: Package, floors: Mapping[str, str]) -> list[str]:
     names = {
         member.name: floors[member.path]
         for member in discover_packages(package.root)
-        if member.path in floors and member.path != package.path
+        if member.path in floors
+        and member.path != package.path
+        and not member.use_release
     }
     pyproject = package.directory / "pyproject.toml"
     text = original = pyproject.read_text("utf-8")
@@ -267,7 +270,7 @@ def run_examples(
     exit, so a runner's log carries the failing example's file and
     line; a package without examples says so and passes.
     """
-    from livery.workshop_sdk import is_example
+    from livery.workshop_sdk import is_example, own_source_env
 
     if not examples_of(package):
         print(f"  examples: {package.path} has none")
@@ -278,7 +281,10 @@ def run_examples(
         if files and len(named) == len(files)
         else (f"{package.path}/docs/examples",)
     )
-    result = pytest.opts(in_process=False, cwd=root, nofail=True)(*targets, *arguments)
+    runner = pytest.opts(in_process=False, cwd=root, nofail=True)
+    if package.use_release:
+        runner = runner.opts(env=own_source_env(os.environ, (package,)))
+    result = runner(*targets, *arguments)
     if result.code != 0:
         print(result.stdout, end="")
         print(result.stderr, end="")
@@ -469,8 +475,9 @@ _PYTEST_VALUE_OPTIONS = frozenset(
 )
 
 
-def _has_explicit_targets(root: Path, args: tuple[str, ...]) -> bool:
-    """Whether *args* already names a test path or node id under *root*."""
+def _explicit_targets(root: Path, args: tuple[str, ...]) -> tuple[str, ...]:
+    """The paths of the tests *args* already names under *root*."""
+    found: list[str] = []
     skip = False
     for word in args:
         if skip:
@@ -481,8 +488,8 @@ def _has_explicit_targets(root: Path, args: tuple[str, ...]) -> bool:
             continue
         target = word.split("::", 1)[0]
         if target and (root / target).exists():
-            return True
-    return False
+            found.append(target)
+    return tuple(found)
 
 
 def _apply_session_config(
@@ -617,6 +624,7 @@ def run_test(
         TRIGGER_VARIABLE,
         WORKSPACE_TESTS,
         mark_unit_skipped,
+        own_source_env,
         record_target_verdicts,
     )
 
@@ -627,6 +635,37 @@ def run_test(
     single_session = (
         _wants_single_session(pytest_args) or effective_trigger == "release"
     )
+    named = _explicit_targets(root, pytest_args)
+    explicit = bool(named)
+    released = tuple(package for package in packages if package.use_release)
+    if explicit:
+        # A named test of such a package decides for the one session.
+        under = tuple(f"{package.path}/" for package in released)
+        env = own_source_env(
+            env,
+            (
+                package
+                for package, prefix in zip(released, under, strict=True)
+                if any(f"{path}/".startswith(prefix) for path in named)
+            ),
+        )
+    elif single_session and released and len(packages) > 1:
+        # One session imports one copy of a module, so a package the
+        # others use from its release gets a session of its own.
+        others = tuple(package for package in packages if not package.use_release)
+        for group in (others, *((package,) for package in released)):
+            if group:
+                run_test(
+                    *pytest_args,
+                    packages=group,
+                    root=root,
+                    selection=selection,
+                    trigger=trigger,
+                    measured=measured,
+                )
+        return
+    elif len(packages) == 1:
+        env = own_source_env(env, packages)
     chosen = selection or {}
     picked: list[str] = []
     picked_pkgs: list[str] = []
@@ -649,12 +688,11 @@ def run_test(
                 targets = (own,)
             picked.extend(targets)
             picked_pkgs.append(package.path)
-            if package.test_selection == "off":
+            if package.test_selection == "off" and not package.use_release:
                 session_picked.extend(targets)
                 session_pkgs.append(package.path)
             else:
                 item_picked.extend(targets)
-    explicit = _has_explicit_targets(root, pytest_args)
     dirs = () if explicit else tuple(picked)
     item_dirs = () if explicit else tuple(item_picked)
     session_dirs = () if explicit else tuple(session_picked)
@@ -782,7 +820,7 @@ def run_test(
             ask(root, ITEM_RUNNER)
             if not explicit
             and not single_session
-            and any(p.test_selection == "on" for p in packages)
+            and any(p.test_selection == "on" or p.use_release for p in packages)
             else None
         )
         if desk_item_runner is not None and item_dirs:
@@ -2033,7 +2071,9 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
     by_norm = {
         _norm_dist(sib.name): sib
         for sib in siblings
-        if sib.path != package.path and holds_runtime_language(sib)
+        if sib.path != package.path
+        and holds_runtime_language(sib)
+        and not sib.use_release
     }
 
     edges: list[ManifestEdge] = []

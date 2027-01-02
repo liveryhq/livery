@@ -117,7 +117,9 @@ def roster(
     composition order. A member holding the runtime's language carries
     `dev`, the dev-group entry with its `dev-extras` (defaulting to
     standard ``test`` / ``dev`` optional-dependency extras when unset);
-    any other carries none and stays out of the uv workspace.
+    any other carries none and stays out of the uv workspace. One with
+    ``use-release = true`` carries `released` and stays out too: uv
+    refuses a registry requirement that names a member of its workspace.
     """
     from livery.workshop._composition import extension_set
     from livery.workshop._packages import discover_packages, holds_runtime_language
@@ -142,6 +144,8 @@ def roster(
             entry["dev"] = (
                 f"{package.name}[{','.join(extras)}]" if extras else package.name
             )
+        if package.use_release:
+            entry["released"] = True
         entries.append(entry)
     return entries
 

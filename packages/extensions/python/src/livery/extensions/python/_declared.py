@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from livery.footman import prog
 from livery.workshop_sdk import (
+    Neighbours,
     StepInput,
     UnitResult,
     read_toml_file,
@@ -49,7 +50,6 @@ if TYPE_CHECKING:
     from livery.extensions.python._installed import Installed
     from livery.extensions.python._parse import RuleContext
     from livery.workshop_sdk import (
-        Neighbours,
         Package,
         ReferencedName,
         SourceReferences,
@@ -141,7 +141,7 @@ def problems(context: RuleContext, *, env: Installed | None = None) -> list[str]
     ``references`` answer records them. *env* overrides the workspace's
     installed distributions when given.
     """
-    from livery.extensions.python._backend import references
+    from livery.extensions.python._backend import module_roots, references
     from livery.workshop_sdk import extension_set, neighbours
 
     around = neighbours(context.packages)
@@ -150,10 +150,16 @@ def problems(context: RuleContext, *, env: Installed | None = None) -> list[str]
         if "python" not in extension_set(package):
             continue
         declared = manifest(package)
+        owned = around
+        if package.use_release:
+            # To the others it is a registry package, which no member owns.
+            # To its own sources it is still the package itself.
+            own = dict.fromkeys(module_roots(package), package.path)
+            owned = Neighbours({**around.owners, **own}, around.by_path)
         for source in references(package, areas=("src",), around=around):
             if context.files is not None and source.path not in context.files:
                 continue
-            found += judged(source, declared, around, env=env)
+            found += judged(source, declared, owned, env=env)
     return found
 
 

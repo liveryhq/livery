@@ -113,7 +113,7 @@ def _ns_lock(pool_dir: Path, namespace: str) -> threading.Lock:
 
 
 def to_cbor_value(value: Any) -> cbor.Value:
-    """Convert *value* recursively into a `livery.strongroom.cbor.Value`."""
+    """Convert *value* recursively into a `livery.cbor.Value`."""
     if value is None or isinstance(value, (bool, int, float, bytes, str)):
         return value
     if isinstance(value, Mapping):
@@ -1098,19 +1098,17 @@ class ProofStore:
 
     def read_rows_with_blobs(
         self, *, warm_seed: bool = True
-    ) -> tuple[tuple[UnitRow, ...], dict[str, str]]:
-        """Return `(rows, reads_blobs)` matching `git.Rows` blob naming."""
+    ) -> tuple[tuple[UnitRow, ...], dict[str, bytes]]:
+        """Return `(rows, blobs)`, the blobs as `git.Rows.blob_bytes` names them."""
         rows = self.read_unit_rows(warm_seed=warm_seed)
-        blobs: dict[str, str] = {}
+        blobs: dict[str, bytes] = {}
         raw_reads = self._store.ref_engine.get_ref(self.namespace, _READS_REF)
         if raw_reads is not None:
             for k_bytes, raw_val in prolly_range_iter(self._blocks, raw_reads):
                 fp = k_bytes.decode("utf-8")
-                fp_obj = _decode_stored_footprint(self._store.engine, raw_val)
-                if fp_obj is not None:
-                    blobs[read_set_blob_name(fp)] = json.dumps(
-                        fp_obj.to_dict(), sort_keys=True
-                    )
+                raw = _load_raw_bytes(self._store.engine, raw_val)
+                if raw is not None:
+                    blobs[read_set_blob_name(fp)] = raw
         return rows, blobs
 
     def write_durations(

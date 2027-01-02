@@ -1,3 +1,7 @@
+# The workspace's other packages use the codec from its release on the
+# index. CI jobs that compile nothing read the state store through it.
+use-release = true
+
 [maturin]
 # The runner labels that build this package's platform wheels, one leg
 # of the release's maturin-wheels job each.
