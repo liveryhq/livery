@@ -181,6 +181,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "extensions/workflow": "workshop.extensions.workflow",
         "python/cbor": "python.cbor",
         "python/os": "python.os",
+        "python/strongroom": "python.strongroom",
         "rust/cbor": "rust.cbor",
         "rust/os": "rust.os",
         "rust/strongroom": "rust.strongroom",

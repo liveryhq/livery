@@ -4,6 +4,7 @@ resolver = "2"
 members = [
     "packages/python/cbor",
     "packages/python/os",
+    "packages/python/strongroom",
     "packages/rust/cbor",
     "packages/rust/os",
     "packages/rust/strongroom",
