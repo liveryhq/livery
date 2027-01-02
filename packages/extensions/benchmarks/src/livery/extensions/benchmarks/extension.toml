@@ -28,3 +28,60 @@ command = { types = ["strs"], doc = "the program and its arguments" }
 [queries."benchmarks.tools"]
 level = "workspace"
 combine = "livery.extensions.benchmarks._tools:tools_by_name"
+
+# The history is a series of the state store, one row for each measured
+# commit, package and machine. Only CI writes it.
+[capabilities]
+store-read = ["benchmarks/results"]
+store-write = ["benchmarks/results"]
+
+[queries."store.series"]
+value = [{ name = "benchmarks/results", window = 200, ci-only = true }]
+
+# The CI run that a person starts for one package on one runner:
+# fm ci.dispatch --trigger=benchmarks --inputs=package=packages/acme
+[ci.triggers.benchmarks]
+workflow = "benchmarks.yml"
+events = ["workflow_dispatch"]
+note = "Benchmarks of one package on one runner, started by hand."
+
+[ci.triggers.benchmarks.inputs.package]
+description = "The package's path, such as packages/acme"
+required = true
+
+[ci.triggers.benchmarks.inputs.runner]
+description = "The runner to measure on"
+default = "ubuntu-latest"
+
+[ci.triggers.benchmarks.inputs.part]
+description = "Run only this part of the package's benchmarks"
+
+[ci.triggers.benchmarks.inputs.base]
+description = "Also measure this commit, and say what changed"
+
+[ci.triggers.benchmarks.inputs.drive]
+description = "dev measures on a new Dev Drive, on a Windows runner"
+
+# The measured code runs without write access. The second job has it, and
+# runs none of that code.
+[ci.jobs.benchmarks.measure]
+entries = [
+    "bench {package} --part={part} --base={base} --drive={drive} --json-to=.workshop/benchmarks/results/results.json",
+]
+runner-input = "runner"
+timeout-minutes = 180
+fetch = "full"
+publishes = "benchmark-results"
+paths = [".workshop/benchmarks/results/"]
+note = "Measure, without write access to the repository."
+
+[ci.jobs.benchmarks.record]
+needs = ["measure"]
+if = "default-branch"
+entries = ["bench.record .workshop/benchmarks/results/results.json --runner={runner}"]
+access = "write"
+token = "job"
+pushes = true
+fetch = "full"
+collects = "benchmark-results"
+note = "Save the results to the history."

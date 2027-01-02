@@ -413,6 +413,10 @@ class Job:
             so red legs still hand diagnostic rows to downstream jobs.
         retention_days: Days the forge retains the uploaded artifact
             before automatic expiry; ``0`` uses the forge default.
+        runner_input: The input of the trigger that names the runner
+            label the job runs on, ``""`` for the first runner.
+        timeout_minutes: Minutes after which the forge stops the job;
+            ``0`` uses the workspace's ``[ci] timeout-minutes``.
         collects: The artifact the job downloads first, ``""`` for none.
         environment: The named deployment environment the job runs in,
             ``""`` for none.
@@ -458,6 +462,8 @@ class Job:
     paths: tuple[str, ...] = ()
     upload_always: bool = False
     retention_days: int = 0
+    runner_input: str = ""
+    timeout_minutes: int = 0
     collects: str = ""
     extra_collects: tuple[str, ...] = ()
     environment: str = ""
@@ -506,11 +512,11 @@ class Trigger:
         jobs: The trigger's own jobs, in order.
         inherits: A trigger whose jobs this one runs first, the gate's
             for the merge trigger; ``""`` for none.
-        inputs: The inputs a dispatch takes. A trigger with a required
-            one is dispatched by a verb that supplies it, never by
-            hand. Every job of a trigger that takes a ``workshop`` input
-            installs the released workshop it names, over the
-            checkout's own, before its one call.
+        inputs: The inputs a dispatch takes. ``ci.dispatch`` passes
+            them and refuses without a required one. Every job of a
+            trigger that takes a ``workshop`` input installs the
+            released workshop it names, over the checkout's own, before
+            its one call.
         ref_input: The input naming the commit the jobs check out,
             ``""`` for the run's own commit.
         cron: When the clock starts the trigger, for a trigger whose
@@ -1044,6 +1050,14 @@ TRIGGERS = tuple(trigger.name for trigger in DECLARED)
 #: What a contributed trigger's name may look like: a workflow file
 #: name and a job name at once.
 TRIGGER_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
+
+#: The ``if`` of a job that runs only in a run of the default branch.
+DEFAULT_BRANCH_ONLY = "default-branch"
+
+#: What an extension may call an input of its trigger: one word, because GitLab
+#: takes no dash in the variable it becomes. An entry reads it as ``{name}``, so it
+#: is none of the words that `run_trigger` fills in itself.
+INPUT_NAME = re.compile(r"^(?!(?:display|label|os|python|shard)$)[a-z][a-z0-9]*$")
 
 
 #: The runner's merged task tree, kept by the workshop's ``pre_tasks``
@@ -2366,14 +2380,12 @@ def events_of(root: Path | None, trigger: str) -> tuple[str, ...]:
 
 
 def dispatchable(root: Path | None) -> tuple[str, ...]:
-    """Triggers a person starts by hand: dispatch entry and no required ref input."""
+    """Triggers a person starts by hand: a dispatch entry, and no ref input."""
     source = emitted_triggers(root) if root is not None else triggers(None)
     return tuple(
         trigger.name
         for trigger in source
-        if "workflow_dispatch" in trigger.events
-        and not trigger.ref_input
-        and not any(item.required for item in trigger.inputs)
+        if "workflow_dispatch" in trigger.events and not trigger.ref_input
     )
 
 
@@ -2384,9 +2396,7 @@ EVENTS = {trigger.name: trigger.events for trigger in DECLARED}
 DISPATCHABLE = tuple(
     trigger.name
     for trigger in DECLARED
-    if "workflow_dispatch" in trigger.events
-    and not trigger.ref_input
-    and not any(item.required for item in trigger.inputs)
+    if "workflow_dispatch" in trigger.events and not trigger.ref_input
 )
 
 #: A trigger whose jobs include another trigger's: the merge trigger runs

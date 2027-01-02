@@ -45,8 +45,47 @@ comparison shows that too.
 
 ## Results as a file
 
-`--json-to=<file>` also writes the results as JSON, with the commit, the operating system
-and the processor. Compare only files from the same machine.
+`--json-to=<file>` also writes the results as JSON, with the commit, the operating system,
+the processor and the file system. Compare only files from the same machine.
+
+## In CI
+
+Nothing in CI runs benchmarks by itself. A person starts a run for one package on one
+runner:
+
+```sh
+fm ci.dispatch --trigger=benchmarks --inputs=package=packages/acme
+fm ci.dispatch --trigger=benchmarks --inputs=package=packages/acme,runner=windows-latest
+```
+
+| Input | Meaning |
+|---|---|
+| `package` | The package's path. Required |
+| `runner` | The runner to measure on, `ubuntu-latest` when absent |
+| `part` | Run only this part |
+| `base` | Also measure this commit, and say what changed |
+| `drive` | `dev` measures on a new Dev Drive, on a Windows runner |
+
+The first job measures and prints the results. It cannot write to the repository. In a run
+of the default branch a second job saves the results to the history. A run of another
+branch saves nothing.
+
+The history is the series `benchmarks/results` of the state store, with the newest 200
+runs. Each row has one commit, package, runner and file system, and measuring the same
+again replaces it. A CI runner can have another processor in the next run, so compare only
+rows that name the same processor.
+
+## On a Windows Dev Drive
+
+A Dev Drive is a Windows volume with the file system ReFS. It can give two files the same
+blocks, so a copy that is made that way writes no data. `--drive=dev` makes a new one in a
+file on the disk, gives it to the benchmarks as their temporary folder, and deletes it
+afterwards. It needs an administrator and Windows' Hyper-V tools, which GitHub's Windows
+runners have.
+
+The file grows when the drive needs more room, and that can take longer than the work that
+is measured. The environment variable `WORKSHOP_BENCH_DISK` names the file, so that a
+benchmark can record how much it grew.
 
 ## Programs without a benchmark tool
 

@@ -194,8 +194,9 @@ for phase 5.
 
 ### Phase 3: the benchmark extensions and CI
 
-- Status: active. Two pull requests: `fm bench` with both extensions, which is done, then
-  CI, the history and Windows.
+- Status: active. Two pull requests: `fm bench` with both extensions, then CI, the
+  history and Windows. Both are built. Open are the first runs in CI, one per operating
+  system, which can only start once the workflow is on `main`.
 - Depends on: phase 2
 - Deliverables:
   - Two extensions, split like `coverage` and `nextest`, so that another language can
@@ -221,6 +222,17 @@ for phase 5.
     much the virtual disk grows per clone, how long setting the final file size takes,
     and a copy that is flushed to disk.
   - The comparison of phase 1 in the same workflow.
+- **How the CI run is built:**
+  - `fm ci.dispatch --trigger=benchmarks --inputs=package=<path>,runner=<runner>` starts
+    it. One job measures without write access. A second job, which runs none of the
+    measured code, saves the results to `benchmarks/results`, for runs of `main` only.
+  - `drive=dev` makes a real Dev Drive. `packages/rust/os` then reports how much its disk
+    file grows per clone, and how long clones take with and without growth. It also
+    measures a file of a whole number of clusters against one that is 4 bytes longer.
+  - `fm bench packages/workshop-e2e` is the comparison of phase 1.
+- **Found on the way:** since 2027-01-01 no command could write a series of its extension,
+  because the workshop did not recognise which extension a command belongs to. The index
+  of the observatory was last written on 2026-12-31. It is fixed with this phase.
 - **Acceptance:**
   - One CI run per operating system for `packages/rust/strongroom` finishes green, and
     its rows are on the ref.
@@ -232,8 +244,7 @@ for phase 5.
 
 ### Phase 4: fix what was found
 
-- Status: active. The fixes below are on `main`. The tool index and the Windows numbers
-  are open.
+- Status: active. The fixes below are made. The Windows numbers are open.
 - Depends on: phase 1. The Windows numbers need phase 3.
 - Deliverables: each cause of phases 1 and 2 is fixed in the crate, and the comparison is
   measured again.
@@ -272,9 +283,18 @@ for phase 5.
 | Look up 5,000 proof records | 1719 ms | 186 ms | 0.11 | 28.3 MB | 9.2 MB |
 | Delete half of them and clean up | 211 ms | 122 ms | 0.58 | 23.1 MB | 21.9 MB |
 
-- **Open: the tool index.** The event fetches 70 separate documents, one after the other.
-  Each is saved with its own pack, its own index file and its own entry in the store's
-  index, and each of these is flushed.
+- **The tool index after that.** The event fetched 70 separate documents, one after the
+  other, and each was saved and flushed on its own. `Store::fetch_many`, in Python
+  `Store.fetch_many`, fetches a list of objects together, in 5 requests for 50 small ones
+  where it was 54. The event uses it on the Rust side:
+
+| Event | Python | Rust | Rust / Python | Memory, Python | Memory, Rust |
+|---|---|---|---|---|---|
+| Read the tool index over HTTP, this Mac | 697 ms | 390 ms | 0.56 | 11.7 MB | 11.4 MB |
+| Read the tool index over HTTP, Linux | 162 ms | 80 ms | 0.49 | 11.7 MB | 15.5 MB |
+
+- Our tools read these documents one at a time, when they need one. They gain from
+  `fetch_many` only once they ask for several together.
 - **Known limits:** on Linux a placed file that is a hard link gets a new change time when
   another link to it is made or removed, so a check reads it again. A placed file that a
   power loss damaged is not reported by a check that trusts the recorded details.

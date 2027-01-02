@@ -53,6 +53,9 @@ TITLES: dict[str, str] = {
 
 DEFAULT_RUNS = 10
 
+#: The environment variable with which `fm bench` names the file it reads results from.
+RESULTS_VARIABLE = "WORKSHOP_BENCH_RESULTS"
+
 #: The Python package of the Rust strongroom.
 RUST_PACKAGE = "packages/python/strongroom"
 
@@ -347,6 +350,26 @@ def report(rows: Sequence[Row]) -> str:
     return "\n".join(lines)
 
 
+def hand_over(rows: Sequence[Row], to: Path) -> None:
+    """Append *rows* to the file that `fm bench` reads results from."""
+    with to.open("a", encoding="utf-8") as file:
+        for row in rows:
+            for metric, unit, values in (
+                ("time", "ns", [sample.ms * 1e6 for sample in row.samples]),
+                ("memory", "bytes", [sample.memory for sample in row.samples]),
+            ):
+                result = {
+                    "name": f"{TITLES[row.event]} ({row.side})",
+                    "metric": metric,
+                    "unit": unit,
+                    "value": statistics.median(values),
+                    "low": min(values),
+                    "high": max(values),
+                    "samples": len(values),
+                }
+                file.write(json.dumps(result) + "\n")
+
+
 def _time(row: Row) -> str:
     low = min(sample.ms for sample in row.samples)
     high = max(sample.ms for sample in row.samples)
@@ -421,6 +444,8 @@ def ci_fitness(
     print(", ".join(f"{name} {value}" for name, value in facts.items() if value))
     print()
     print(report(rows))
+    if results := os.environ.get(RESULTS_VARIABLE):
+        hand_over(rows, Path(results))
     if json_to:
         Path(json_to).write_text(
             json.dumps({"machine": facts, "rows": [asdict(row) for row in rows]}),

@@ -463,6 +463,54 @@ def test_a_dispatch_s_only_refuses_first_then_reaches_the_forge(
     )
 
 
+def test_a_dispatch_passes_the_trigger_s_own_inputs_and_names_a_missing_one(
+    rig: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop import _triggers
+
+    fake, _root = rig
+    repo = fake.repository(OWNER, NAME)
+    by_hand = _triggers.Trigger(
+        "measure",
+        "ci.yml",
+        ("workflow_dispatch",),
+        inputs=(
+            _triggers.Input("package", "what to measure", required=True),
+            _triggers.Input("runner", "where", default="ubuntu-latest"),
+        ),
+    )
+    monkeypatch.setattr(_triggers, "emitted_triggers", lambda _root: (by_hand,))
+    monkeypatch.setattr(
+        _triggers, "trigger_by_name", lambda _root: {"measure": by_hand}
+    )
+    monkeypatch.setattr(_triggers, "workflow_of", lambda *_: "ci.yml")
+    monkeypatch.setattr(_ci_tasks, "trigger_runs", lambda *_: ())
+
+    def start(*given: str) -> None:
+        _ci_tasks.dispatch_flow(
+            repo,
+            trigger="measure",
+            ref="main",
+            given=given,
+            follow=False,
+            interval=0.05,
+            register_timeout=0.1,
+        )
+
+    for given in (("package",), ("where=here",)):
+        with pytest.raises(_FAILURES, match=r"name=value.*has package, runner"):
+            start(*given)
+    for pairs in ((), ("package=",), ("runner=windows-latest",)):
+        with pytest.raises(_FAILURES, match="needs --inputs=package="):
+            start(*pairs)
+    sent: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        repo.checks, "dispatch", lambda _file, *, ref, inputs: sent.append(inputs)
+    )
+    start("package=packages/a=b", "runner=windows-latest")
+    assert sent == [{"package": "packages/a=b", "runner": "windows-latest"}]
+
+
 def test_superseded_runs_are_cancelled_and_a_refusal_is_named(
     rig: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -91,6 +91,7 @@ from livery.workshop._shard import (
     Shard,
 )
 from livery.workshop._triggers import (
+    DEFAULT_BRANCH_ONLY,
     CIHostKind,
     Job,
     Trigger,
@@ -1218,7 +1219,9 @@ def _job_tool_scope(
     """Derive ``(tool_cache, tool_subset, tool_subset_hash, skip_native_sync)``."""
     if job.host_only or job.isolated:
         return "none", (), "", None
-    if job.matrix or job.conan_cache:
+    # A job on a runner that an input names works on what the inputs say, so its
+    # entries do not tell which tools it needs.
+    if job.matrix or job.conan_cache or job.runner_input:
         return "full", (), "", None
 
     from livery.footman import Failed
@@ -4182,7 +4185,7 @@ def _compile_single_job(
     gate_py = list(facts.get("gate_pythons", ["3.14"]))
     primary_runner = runners[0]
     primary_runs_on = _runner_spec(primary_runner, runner_labels)
-    timeout = facts.get("timeout_minutes")
+    timeout = job.timeout_minutes or facts.get("timeout_minutes")
 
     joins = [
         (other, joined)
@@ -4229,12 +4232,25 @@ def _compile_single_job(
     # Matrix handling
     matrix: MatrixSpec | None = None
     runs_on: ExprValue | tuple[str, ...] = primary_runs_on
+    if job.runner_input:
+        given = {item.name: item for item in trigger.inputs}.get(job.runner_input)
+        if given is None or not (given.required or given.default):
+            footman.fail(
+                f"the job {job.name} of the {trigger.name} trigger runs on its input"
+                f" {job.runner_input!r}: the trigger has to declare that input, and"
+                " require it or give it a default"
+            )
+        runs_on = InputRef(job.runner_input)
     image: ExprValue | None = (
         _gitlab_image(facts, gate_py[-1]) if host_kind == "gitlab-ci" else None
     )
     py_expr: ExprValue | None = gate_py[-1]
     display_name: ExprValue | None = None
     run_flags = ""
+    if job.runner_input:
+        # As the jobs of a matrix are named, and told which runner they are on.
+        display_name = FormatExpr((f"{job.name} (", InputRef(job.runner_input), ")"))
+        run_flags = ' --os="$WORKSHOP_LEG_OS"'
 
     if job.matrix == "declared":
         r_list: tuple[str, ...] = tuple(job.runners or (primary_runner,))
@@ -4360,6 +4376,8 @@ def _compile_single_job(
                 )
             )
         step_env: list[tuple[str, ExprValue]] = list(scoped_step_env)
+        if job.runner_input:
+            step_env.append(("WORKSHOP_LEG_OS", InputRef(job.runner_input)))
         if job.matrix == "declared":
             step_env.extend(
                 [
@@ -4439,6 +4457,16 @@ def _compile_single_job(
         always=job.always,
         access=job.access,
         permissions=tuple(dict.fromkeys(perms)),
+        condition=(
+            Eq(
+                EventRef("ref"),
+                # GitLab names the branch alone.
+                ("" if host_kind == "gitlab-ci" else "refs/heads/")
+                + str(facts.get("default_branch", "main") or "main"),
+            )
+            if job.if_condition == DEFAULT_BRANCH_ONLY
+            else None
+        ),
         environment=_resolve_env_name(facts, job.environment),
         concurrency=job.concurrency,
         timeout_minutes=timeout,
@@ -4450,6 +4478,22 @@ def _compile_single_job(
         stage="release" if job.access in ("write", "admin") else "check",
         note=job.note,
     )
+
+
+def _one_at_a_time(trigger: Trigger) -> ConcurrencySpec:
+    """Let one run of *trigger* wait for another.
+
+    A forge keeps one waiting run per group and cancels the others. So a trigger that
+    is only started by hand has a group for each set of inputs: runs that were asked
+    for different things do not cancel each other.
+    """
+    group: ExprValue = trigger.name
+    if trigger.events == ("workflow_dispatch",) and trigger.inputs:
+        parts: list[str | ExprValue] = [trigger.name]
+        for item in trigger.inputs:
+            parts += ["-", InputRef(item.name)]
+        group = FormatExpr(tuple(parts))
+    return ConcurrencySpec(group=group, cancel_in_progress=False)
 
 
 def _compile_generic_workflow(
@@ -4533,8 +4577,7 @@ def _compile_generic_workflow(
             workflow_dispatch=dispatch_spec,
             trust=trigger.trust,
         ),
-        concurrency=trigger.concurrency
-        or ConcurrencySpec(group=trigger.name, cancel_in_progress=False),
+        concurrency=trigger.concurrency or _one_at_a_time(trigger),
         default_branch=default_branch,
         jobs=jobs,
         note=trigger.note,

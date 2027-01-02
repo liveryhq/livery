@@ -5013,14 +5013,9 @@ def _module_prefix_to_extension() -> Mapping[str, str]:
     return mapping
 
 
-def extension_for_task_handle(task_handle: object) -> str:
-    """Resolve the workshop extension name owning a Footman task handle, or ``""``."""
-    fn = (
-        getattr(task_handle, "fn", None)
-        or getattr(task_handle, "func", None)
-        or task_handle
-    )
-    return extension_of_module(getattr(fn, "__module__", "") or "")
+def extension_for_task_handle(task_handle: Any) -> str:
+    """The extension that ships the task of *task_handle*, or an empty string."""
+    return extension_of_module(task_handle.mark("__module__") or "")
 
 
 def extension_of_module(module: str) -> str:
@@ -5065,8 +5060,12 @@ def call_reference(reference: Callable[..., _T], root: Path, *args: object) -> _
 
 
 @contextmanager
-def bind_for_cli_task(task_handle: object) -> Generator[None]:
-    """Bind `WorkshopSdkHost` around Footman CLI tasks in a workspace."""
+def bind_for_cli_task(task_handle: Any) -> Generator[None]:
+    """Bind a host around a task that runs in a workspace.
+
+    The task may use the series of the state store that its extension declares. It may
+    run any tool, declared or not.
+    """
     from livery.workshop._extensions import workspace_root
 
     if is_host_bound():
@@ -5076,6 +5075,10 @@ def bind_for_cli_task(task_handle: object) -> Generator[None]:
     if root is None:
         yield
         return
-    ext = extension_for_task_handle(task_handle)
-    with bind_workshop_host(root, extension=ext):
+    store_read, store_write = _extension_capabilities(
+        extension_for_task_handle(task_handle)
+    )
+    with bind_host(
+        WorkshopSdkHost(root), store_read=store_read, store_write=store_write
+    ):
         yield

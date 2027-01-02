@@ -135,6 +135,7 @@ def _run(request: Request) -> tuple[Result, ...]:
         *([request.only] if request.only else []),
         *(["--quick"] if request.quick else []),
         env={
+            **request.env,
             "CARGO_TARGET_DIR": str(request.build),
             "CRITERION_HOME": str(saved),
             RESULTS_VARIABLE: str(written),

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,8 @@ class Request:
         quick: Give a rough answer in less time.
         build: The folder for build output. Each checkout has its own.
         scratch: An empty folder for this run.
+        env: The environment variables to give the benchmarks, such as the temporary
+            folder they write to.
     """
 
     tree: Path
@@ -33,6 +35,7 @@ class Request:
     quick: bool
     build: Path
     scratch: Path
+    env: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 @dataclass(frozen=True)
