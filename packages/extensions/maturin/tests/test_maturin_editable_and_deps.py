@@ -8,6 +8,7 @@ import tarfile
 import time
 import tomllib
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -134,6 +135,30 @@ def test_uv_cache_keys_and_sync_render_from_cargo_closure(tmp_path: Path) -> Non
         encoding="utf-8",
     )
     assert _cargo_deps.render_uv_cache_keys(tmp_path, ext) is True
+
+
+def test_built_files_are_the_closures_compiled_modules_in_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A module outside the root has no path from it, so the answer leaves it out."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    core, ext = _write_two_crate_workspace(root)
+    (provider,) = _editable.built_test_files_provider(root)
+    assert provider(root, ext) == {}
+
+    built = ext.directory / "src" / "acme" / "ext" / "_native.abi3.so"
+    built.write_bytes(b"ELF")
+    outside = tmp_path / "site-packages" / "_native.abi3.so"
+    outside.parent.mkdir()
+    outside.write_bytes(b"ELF")
+    monkeypatch.setattr(_editable, "compiled_extensions", lambda _p: (built, outside))
+    expected = {"packages/ext/src/acme/ext/_native.abi3.so": ("rust",)}
+    assert provider(root, ext) == expected
+    assert provider(root, core) == {}
+    # A worker thread starts without the host, and the answer brings it along.
+    with ThreadPoolExecutor(1) as pool:
+        assert pool.submit(provider, root, ext).result() == expected
 
 
 def test_editing_core_crate_invalidates_editable_and_pytest_extra_reads(

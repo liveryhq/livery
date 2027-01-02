@@ -13,3 +13,13 @@ No container is involved.
 - macOS wheels run on macOS 11.0 and newer on Apple silicon, and 10.12 and newer on Intel.
   Export `MACOSX_DEPLOYMENT_TARGET` to choose another version.
 - Windows wheels are linked with the runner's Visual Studio build tools.
+
+## When a stored test result still counts
+
+A test that imports the compiled module depends on the Rust sources, the `Cargo.toml` files and the `Cargo.lock` the module is built from, and on the version of Rust.
+Its stored result names those, and not the compiled file.
+CI's plan job compiles nothing, so it can find the result without the file.
+When no selected test needs a compiled module, CI's test jobs skip compiling them.
+
+A change to one of those sources, or to the locked Rust, runs the test again.
+The version of maturin is not part of the result: `[build-system] requires` gives a range and nothing locks the version inside it.
