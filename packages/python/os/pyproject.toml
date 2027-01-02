@@ -2,7 +2,7 @@
 # birth; this file is the workspace's own. Edit it directly:
 # nothing rewrites it.
 [build-system]
-requires = ["maturin>=1.8,<2"]
+requires = ["maturin>=1.10,<2"]
 build-backend = "maturin"
 
 [project]
@@ -42,3 +42,6 @@ python-source = "src"
 module-name = "livery.os._native"
 bindings = "pyo3"
 features = ["extension-module"]
+# An editable install serves tests. The settings of a published wheel take
+# two to three times as long to compile.
+editable-profile = "dev"

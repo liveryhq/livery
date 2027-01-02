@@ -13,7 +13,8 @@
 #   sibling crate rebuilds automatically on fm test / fm check;
 # - [for.pytest.queries] "python.test.extra-reads" feeding //-prefixed
 #   .rs, Cargo.toml, build.rs, and Cargo.lock closure inputs into pytest's
-#   per-item read-sets;
+#   per-item read-sets, and "python.test.built-files" naming the compiled
+#   modules those inputs build, so a stored result never names one;
 # - phases.typecheck.maturin-stubtest verifying _native.pyi via python -m mypy.stubtest;
 # - isolated release builds (phases.build.maturin) across [wheels] abi
 #   modes (mixed default, stable with abi3 >= 3.8 / abi3t >= 3.15, or
@@ -64,6 +65,7 @@ requires = ["llvm_tools"]
 "python.test.env" = "livery.extensions.maturin._coverage:test_env_provider"
 
 [for.pytest.queries]
+"python.test.built-files" = "livery.extensions.maturin._editable:built_test_files_provider"
 "python.test.extra-reads" = "livery.extensions.maturin._editable:extra_test_reads_provider"
 
 [queries]
@@ -73,7 +75,7 @@ version-files = "livery.extensions.maturin._stamp:version_files"
 "package.identity" = "livery.extensions.maturin._ci:package_identity"
 
 [queries."python.dev-group"]
-value = ["maturin>=1.8,<2", "mypy>=1.14"]
+value = ["maturin>=1.10,<2", "mypy>=1.14"]
 
 [phases.sync.maturin]
 main = "livery.extensions.maturin._editable:sync_cache_keys"

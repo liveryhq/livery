@@ -210,6 +210,9 @@ def test_dir_listing_digest_and_tracked_paths(
     assert _is_ignored_dir_entry(".coverage")
     assert _is_ignored_dir_entry(".coverage.1")
     assert _is_ignored_dir_entry("fm-profile.json")
+    assert _is_ignored_dir_entry("_native.abi3.so")
+    assert _is_ignored_dir_entry("_native.cp314-win_amd64.pyd")
+    assert _is_ignored_dir_entry("livery_cbor_native.pdb")
     assert not _is_ignored_dir_entry("src")
     assert _ancestor_dirs(["a/b/c.py"]) == frozenset({"a", "a/b"})
 

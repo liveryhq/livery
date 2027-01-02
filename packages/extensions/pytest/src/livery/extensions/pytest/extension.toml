@@ -80,6 +80,15 @@ combine = "union"
 level = "workspace"
 combine = "union"
 
+# Files an extension builds from sources its extra-reads answer names, such
+# as a compiled module in a package's source directory. Each answer is a
+# callable ``(root, package) -> Mapping[str, tuple[str, ...]]`` from a built
+# file's path from the root to the tools that build it. A test that read the
+# file records those tools in its place.
+[queries."python.test.built-files"]
+level = "workspace"
+combine = "union"
+
 # While coverage is listed, this extension measures every python suite
 # for it: the test step runs the suites metered, the sync writes the
 # root .coveragerc and the lines that ignore the meter's data, both

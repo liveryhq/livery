@@ -23,7 +23,7 @@ from livery.extensions.pytest import _observer, _runner
 from livery.workshop._footprint import ItemReadSet
 from livery.workshop._proved import item_read_set_matches, shadow_select_items
 from livery.workshop._sdk_host import bind_workshop_host
-from livery.workshop_sdk import Package, ask
+from livery.workshop_sdk import Package, ask, dir_listing_digest
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test",
@@ -593,6 +593,76 @@ def test_a_run_asks_for_a_package_s_extra_reads_once(
         package = outcome.item.split("/tests/")[0]
         assert outcome.read_set is not None
         assert f"{package}/input.txt" in outcome.read_set.files
+
+
+@pytest.mark.parametrize("contract", [True, False])
+def test_a_result_names_the_builder_of_a_built_file_and_not_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contract: bool
+) -> None:
+    """A checkout that never built the module still matches, until the tool changes."""
+    lock = '[tools.rust]\nversion = "{}"\n'
+    (tmp_path / "toolroom.lock").write_text(
+        "schema = 1\nhosts = []\n\n" + lock.format("1.0.0"), encoding="utf-8"
+    )
+    (tmp_path / "pytest.toml").write_text("[pytest]\n")
+    if contract:
+        (tmp_path / "workshop.toml").write_text("[workspace]\n")
+    source = tmp_path / "packages" / "demo" / "src"
+    source.mkdir(parents=True)
+    (source / "kept.so").write_bytes(b"tracked")
+    (source / "lib.rs").write_text("// source\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "start")
+    unbuilt_listing = dir_listing_digest(tmp_path, "packages/demo/src")
+    for name in ("_native.so", "stray.so"):
+        (source / name).write_bytes(name.encode())
+    assert dir_listing_digest(tmp_path, "packages/demo/src") == unbuilt_listing
+
+    package = Package(tmp_path / "packages" / "demo", "packages/demo", "demo", ())
+
+    def built(_root: Path, member: Package) -> dict[str, tuple[str, ...]]:
+        return {
+            f"{member.path}/src/{name}": ("rust",)
+            for name in ("_native.so", "kept.so", "unread.so")
+        }
+
+    def answering(root: Path, query: object) -> object:
+        if query is _runner.BUILT_TEST_FILES:
+            return (built,)
+        return ()
+
+    monkeypatch.setattr(_runner, "ask", answering)
+    names = ("_native.so", "kept.so", "lib.rs", "stray.so")
+    raw = _observer.RawReads(
+        files={
+            f"packages/demo/src/{name}": _runner._file_sha256(source / name)
+            for name in names
+        },
+        absent=(),
+        dirs={"packages/demo/src": unbuilt_listing},
+        dists={},
+        native_tools=("sh",),
+        unrecorded=False,
+    )
+    item = "packages/demo/tests/test_a.py"
+    read_set = _runner._merge_extra_reads(raw, tmp_path, item, package=package)
+    recorded = {name for name in names if f"packages/demo/src/{name}" in read_set.files}
+    if not contract:
+        assert recorded == set(names)
+        assert read_set.native_tools == ("sh",)
+        return
+    # No provider answers for the stray module, and git holds the kept one.
+    assert recorded == {"kept.so", "lib.rs", "stray.so"}
+    assert read_set.native_tools == ("rust", "sh")
+    assert read_set.native_tool_versions == {"rust": "1.0.0"}
+
+    (source / "_native.so").unlink()
+    assert item_read_set_matches(read_set, tmp_path) == (True, "")
+    (tmp_path / "toolroom.lock").write_text(
+        "schema = 1\nhosts = []\n\n" + lock.format("1.1.0"), encoding="utf-8"
+    )
+    assert item_read_set_matches(read_set, tmp_path) == (False, "tool:rust")
 
 
 def test_native_tool_versions_recorded_merged_and_invalidated_on_lock_bump(
