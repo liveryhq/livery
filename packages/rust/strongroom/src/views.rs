@@ -3557,7 +3557,9 @@ pub(crate) fn create_view_at(
         None => engine.random_hex_id(16),
     };
     check_root_names(engine, root_digest)?;
-    let staged_dir = AtomicDir::new(at, engine.durability().to_os_durability())?;
+    // The store has every byte, so a view that a power loss damages is placed again. Flushing
+    // each file takes most of the time of a checkout.
+    let staged_dir = AtomicDir::new(at, Durability::Os)?;
     let stage = staged_dir.staging_path().to_path_buf();
     let adapter = ReadOnlyBlockStore::new(engine);
     // The portable profile escapes names that differ only by case on every file system.

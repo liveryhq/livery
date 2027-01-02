@@ -1249,6 +1249,10 @@ impl Store {
     /// record a canonical absolute path in `index/views/<id>.cbor`, and return
     /// `(View, ViewStats)`.
     ///
+    /// The view appears at `at` complete or not at all. Its files are not flushed to the
+    /// disk, whatever [`StoreOptions::durability`] says, because the store has them. After a
+    /// power loss, remove a view that was placed shortly before, and place it again.
+    ///
     /// # Errors
     ///
     /// Refuses, before `at` exists, a malformed or used [`ViewOptions::id`], a root entry

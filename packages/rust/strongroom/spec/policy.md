@@ -8,6 +8,8 @@ Each ref namespace carries an orthogonal `NamespaceConfig` CBOR map:
   and only if `history = "window"`).
 - `durability`: `"full"` (`F_FULLFSYNC` on macOS, `fsync` elsewhere), `"os"`
   (seal-before-ref and atomic replace without hardware barrier), or `"none"`.
+  It covers what the store holds. The files of a view are copies and are never
+  flushed.
 - `profile`: `"portable" | "permissive"`.
 - `required_annotations`: optional sorted unique list of claim keys required
   across every entry before committing to the namespace.
