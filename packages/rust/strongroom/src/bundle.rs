@@ -261,13 +261,16 @@ pub(crate) fn child_digests_tagged(
                         .filter_map(|(_, v)| value_digest_32(v))
                         .map(|d| (d, WalkTag::UntypedRoot))
                         .collect()),
-                    MapKind::Generic => Ok(leaf
-                        .entries()
-                        .iter()
-                        .filter_map(|(_, v)| value_digest_32(v))
-                        .filter(|d| engine.has_local(d))
-                        .map(|d| (d, WalkTag::UntypedRoot))
-                        .collect()),
+                    MapKind::Generic => {
+                        let mut index = engine.index_snapshot();
+                        Ok(leaf
+                            .entries()
+                            .iter()
+                            .filter_map(|(_, v)| value_digest_32(v))
+                            .filter(|d| index.has(d))
+                            .map(|d| (d, WalkTag::UntypedRoot))
+                            .collect())
+                    }
                 },
             }
         }
@@ -664,10 +667,11 @@ fn missing_objects_dfs(
     want_roots: &[[u8; DIGEST_SIZE]],
     have_roots: &[[u8; DIGEST_SIZE]],
 ) -> Result<Vec<[u8; DIGEST_SIZE]>> {
+    let mut index = engine.index_snapshot();
     let present_have: Vec<([u8; DIGEST_SIZE], WalkTag)> = have_roots
         .iter()
         .copied()
-        .filter(|d| engine.has_local(d))
+        .filter(|d| index.has(d))
         .map(|d| (d, WalkTag::UntypedRoot))
         .collect();
 
@@ -675,7 +679,7 @@ fn missing_objects_dfs(
         HashSet::new()
     } else {
         let (walked, _) = walk_reachable(engine, &present_have, &BTreeSet::new(), None, true)?;
-        walked.into_iter().filter(|d| engine.has_local(d)).collect()
+        walked.into_iter().filter(|d| index.has(d)).collect()
     };
 
     let mut seen: HashSet<[u8; DIGEST_SIZE]> = HashSet::new();

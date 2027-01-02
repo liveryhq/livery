@@ -22,6 +22,9 @@ fs = ["dep:livery-os"]
 http = ["dep:ureq"]
 zstd = ["dep:zstd", "dep:zstd-safe"]
 
+[lib]
+bench = false
+
 [lints]
 workspace = true
 
@@ -30,12 +33,58 @@ blake3 = { version = "1.5", optional = true }
 livery-cbor = { path = "../cbor", version = "0.4.1" }
 livery-os = { path = "../os", version = "0.1.1", optional = true }
 ruzstd = "0.9.1"
-sha2 = "0.10"
+sha2 = "0.11"
 unicode-normalization = "0.1.24"
 ureq = { version = "3.5", optional = true }
 zstd = { version = "0.13", optional = true }
 zstd-safe = { version = "7.2", optional = true }
 
 [dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 fastcdc = "5"
 serde_json = "1"
+
+[[bench]]
+name = "bytes"
+harness = false
+required-features = ["fs", "http", "blake3", "zstd"]
+
+[[bench]]
+name = "objects"
+harness = false
+required-features = ["fs", "http", "blake3", "zstd"]
+
+[[bench]]
+name = "folders"
+harness = false
+required-features = ["fs", "http", "blake3", "zstd"]
+
+[[bench]]
+name = "maps"
+harness = false
+required-features = ["fs", "http", "blake3", "zstd"]
+
+[[bench]]
+name = "history"
+harness = false
+required-features = ["fs", "http", "blake3", "zstd"]
+
+[[bench]]
+name = "cleanup"
+harness = false
+required-features = ["fs", "http", "blake3", "zstd"]
+
+[[bench]]
+name = "remote"
+harness = false
+required-features = ["fs", "http", "blake3", "zstd"]
+
+[[bench]]
+name = "parallel"
+harness = false
+required-features = ["fs", "http", "blake3", "zstd"]
+
+[[bench]]
+name = "memory"
+harness = false
+required-features = ["fs", "http", "blake3", "zstd"]

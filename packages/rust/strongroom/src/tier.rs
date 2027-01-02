@@ -18,8 +18,8 @@ use std::time::Duration;
 
 #[cfg(feature = "fs")]
 use livery_os::{
-    AtomicFile, OsError, open_readonly_shared, read_bytes_retry, read_exact_at, replace_atomic,
-    unlink_retry,
+    AtomicFile, Durability, OsError, open_readonly_shared, read_bytes_retry, read_exact_at,
+    replace_atomic, unlink_retry,
 };
 
 use crate::digest::Digest;
@@ -973,6 +973,16 @@ impl LocalTier {
         replace_atomic(src_staging, &target)?;
         Ok(true)
     }
+
+    /// A stat cache only saves reading files again, and one that a power loss damaged is
+    /// built again. So it is never flushed. A writer lease is: a sweep refuses to run while
+    /// there is one that it cannot read.
+    pub(crate) fn durability_of(&self, key: &str) -> Durability {
+        if key.starts_with("index/stat/") {
+            return Durability::Os;
+        }
+        self.durability.to_os_durability()
+    }
 }
 
 #[cfg(feature = "fs")]
@@ -1128,9 +1138,10 @@ impl Tier for LocalTier {
         _grant: Option<&Grant>,
     ) -> Result<bool> {
         let target = self.target(key)?;
+        let durability = self.durability_of(key);
         let expected_len = data.len() as u64;
         let _guard = self.write_lock.lock().expect("local tier write mutex");
-        let mut staged = AtomicFile::new(&target, self.durability.to_os_durability())?;
+        let mut staged = AtomicFile::new(&target, durability)?;
         let staging_path = staged.staging_path().to_path_buf();
         io_at(staged.write_all(data), "write_staging", &staging_path)?;
         if if_none_match {
@@ -1143,7 +1154,7 @@ impl Tier for LocalTier {
             {
                 return Ok(false);
             }
-            let mut heal = AtomicFile::new(&target, self.durability.to_os_durability())?;
+            let mut heal = AtomicFile::new(&target, durability)?;
             let heal_path = heal.staging_path().to_path_buf();
             io_at(heal.write_all(data), "write_staging", &heal_path)?;
             heal.commit()?;

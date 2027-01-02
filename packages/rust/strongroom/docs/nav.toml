@@ -9,5 +9,6 @@
 # api last.
 nav = [
     { "Index" = "index.md" },
+    { "Benchmarks" = "benchmarks.md" },
     { "Verification" = "verification.md" },
 ]
