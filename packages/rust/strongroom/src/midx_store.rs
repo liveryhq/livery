@@ -422,6 +422,44 @@ fn decode_midx_log_prefix(data: &[u8]) -> (Vec<NewSealedPack>, Vec<LooseLogEntry
     (packs, loose, pos)
 }
 
+/// How many digests the last step of a search on disk reads at once.
+const SEARCH_BLOCK_DIGESTS: usize = 64;
+
+/// How much of the start of an index is read at once.
+const HEAD_BLOCK_BYTES: u64 = 16 * 1024;
+
+/// Reads the start of an index file in blocks. It has two small fields for each pack.
+struct HeadReader<'a> {
+    io: &'a RandomAccess,
+    at: u64,
+    block: Vec<u8>,
+}
+
+impl<'a> HeadReader<'a> {
+    fn new(io: &'a RandomAccess) -> Self {
+        Self {
+            io,
+            at: 0,
+            block: Vec::new(),
+        }
+    }
+
+    fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let end = offset + buf.len() as u64;
+        if offset < self.at || end > self.at + self.block.len() as u64 {
+            let len = HEAD_BLOCK_BYTES
+                .min(self.io.len().saturating_sub(offset))
+                .max(buf.len() as u64);
+            self.block.resize(len as usize, 0);
+            self.io.read_exact_at(offset, &mut self.block)?;
+            self.at = offset;
+        }
+        let from = (offset - self.at) as usize;
+        buf.copy_from_slice(&self.block[from..from + buf.len()]);
+        Ok(())
+    }
+}
+
 /// Zero-`mmap` `index/midx` reader caching only header, pack table, and 256-entry fanout
 /// (~1.5 KiB) in RAM (`spec/midx.md`).
 pub(crate) struct MidxFileReader {
@@ -451,8 +489,9 @@ impl MidxFileReader {
             ));
         }
 
+        let mut head = HeadReader::new(&io);
         let mut hdr = [0u8; MIDX_HEADER_SIZE];
-        io.read_exact_at(0, &mut hdr)?;
+        head.read_exact_at(0, &mut hdr)?;
         if &hdr[..8] != MAGIC_MIDX {
             return Err(StoreError::format(
                 FormatErrorKind::BadMagic,
@@ -474,7 +513,7 @@ impl MidxFileReader {
                 ));
             }
             let mut nlen_buf = [0u8; 2];
-            io.read_exact_at(cursor, &mut nlen_buf)?;
+            head.read_exact_at(cursor, &mut nlen_buf)?;
             let nlen = u16::from_be_bytes(nlen_buf) as u64;
             cursor += 2;
             if nlen == 0 || cursor + nlen > body_len {
@@ -484,7 +523,7 @@ impl MidxFileReader {
                 ));
             }
             let mut name_bytes = vec![0u8; nlen as usize];
-            io.read_exact_at(cursor, &mut name_bytes)?;
+            head.read_exact_at(cursor, &mut name_bytes)?;
             cursor += nlen;
             let name = String::from_utf8(name_bytes).map_err(|err| {
                 StoreError::format(
@@ -502,7 +541,7 @@ impl MidxFileReader {
             ));
         }
         let mut raw_fanout = [0u8; FANOUT_BYTES];
-        io.read_exact_at(cursor, &mut raw_fanout)?;
+        head.read_exact_at(cursor, &mut raw_fanout)?;
         cursor += FANOUT_BYTES as u64;
 
         let mut fanout = [0u32; FANOUT_SIZE];
@@ -567,12 +606,14 @@ impl MidxFileReader {
     }
 
     /// Binary-search Section 4 within `digest[0]`'s fanout bucket via `read_exact_at`.
+    ///
+    /// The last steps search one block in memory, because each read is a system call.
     pub(crate) fn ordinal(&self, digest: &[u8; DIGEST_SIZE]) -> Result<Option<u32>> {
         let (lo_usize, hi_usize) = fanout_bucket_bounds(&self.fanout, digest[0]);
         let mut lo = lo_usize as u32;
         let mut hi = hi_usize as u32;
         let mut d_buf = [0u8; DIGEST_SIZE];
-        while lo < hi {
+        while hi - lo > SEARCH_BLOCK_DIGESTS as u32 {
             let mid = lo + (hi - lo) / 2;
             let off = self.digests_off + u64::from(mid) * (DIGEST_SIZE as u64);
             self.io.read_exact_at(off, &mut d_buf)?;
@@ -582,7 +623,11 @@ impl MidxFileReader {
                 Ordering::Equal => return Ok(Some(mid)),
             }
         }
-        Ok(None)
+        let mut block = [[0u8; DIGEST_SIZE]; SEARCH_BLOCK_DIGESTS];
+        let block = &mut block[..(hi - lo) as usize];
+        let off = self.digests_off + u64::from(lo) * (DIGEST_SIZE as u64);
+        self.io.read_exact_at(off, block.as_flattened_mut())?;
+        Ok(block.binary_search(digest).ok().map(|at| lo + at as u32))
     }
 
     pub(crate) fn read_record_at(&self, pos: u32, digest: [u8; DIGEST_SIZE]) -> Result<MidxRecord> {

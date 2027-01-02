@@ -30,14 +30,14 @@ import tempfile
 import threading
 import zipfile
 from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Annotated, Any
 
 from livery import git
-from livery.footman import doc, fail
+from livery.footman import cwd, doc, fail
 from livery.workshop_e2e import _fitness_events as events
 
 #: What the report calls each event.
@@ -186,7 +186,9 @@ def build_rust(root: Path, into: Path) -> Path:
         cwd=root,
         env=environment,
         capture_output=True,
-        text=True,
+        # Not the encoding of the console, which on Windows lacks what uv prints.
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if done.returncode != 0:
@@ -208,10 +210,12 @@ def _run_events(arguments: Sequence[str], built: Path | None = None) -> str:
         environment["PYTHONPATH"] = str(built)
     done = subprocess.run(
         [sys.executable, "-m", events.__name__, *arguments],
-        cwd=Path.cwd(),
+        cwd=cwd(),
         env=environment,
         capture_output=True,
-        text=True,
+        # Not the encoding of the console, which on Windows lacks what uv prints.
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if done.returncode != 0:
@@ -262,6 +266,17 @@ def remove(folder: Path) -> None:
     shutil.rmtree(folder)
 
 
+def sides_on(folder: Path) -> list[str]:
+    """The sides that can save *folder*, which depends on its disk.
+
+    The Python side writes the number of each file as 64 bits, and ReFS has
+    longer ones.
+    """
+    if folder.stat().st_ino >= 2**64:
+        return [side for side in events.SIDES if side != "python"]
+    return list(events.SIDES)
+
+
 def compare(
     folder: Path,
     names: Sequence[str],
@@ -290,22 +305,22 @@ def compare(
         ),
     )
     answers = events.expected(source)
-    for side in events.SIDES:
+    sides = sides_on(source)
+    for side in sides:
         (work / side).mkdir()
         _run_events(["prepare", side, str(work / side), str(source)], built)
     used = json.loads((work / "rust" / "prepared.json").read_text())["module"]
     if built is not None and not Path(used).is_relative_to(built):
         fail(f"the Rust side came from {used}, not from the build in {built}")
     samples: dict[tuple[str, str], list[Sample]] = {}
-    with (
-        serve(work / "python" / "index") as python,
-        serve(work / "rust" / "index") as rust,
-    ):
-        servers = {"python": python, "rust": rust}
+    with ExitStack() as stack:
+        servers = {
+            side: stack.enter_context(serve(work / side / "index")) for side in sides
+        }
         for event in names:
             for turn in range(runs + 1):
                 # The side that goes first changes every turn.
-                order = list(events.SIDES)[:: -1 if turn % 2 else 1]
+                order = sides[:: -1 if turn % 2 else 1]
                 for side in order:
                     sample = measure_once(
                         side,
@@ -327,18 +342,22 @@ def compare(
 
 
 def report(rows: Sequence[Row]) -> str:
-    """The comparison as a table: each event with both sides, and how they differ."""
+    """The comparison as a table: each event with both sides, and how they differ.
+
+    The columns of a side that was not measured have a dash.
+    """
     by = {(row.event, row.side): row for row in rows}
     lines = [
         "| Event | Python | Rust | Rust / Python | Memory, Python | Memory, Rust |",
         "|---|---|---|---|---|---|",
     ]
     for event in dict.fromkeys(row.event for row in rows):
-        python, rust = by[event, "python"], by[event, "rust"]
+        python, rust = by.get((event, "python")), by[event, "rust"]
         lines.append(
-            f"| {TITLES[event]} | {_time(python)} | {_time(rust)}"
-            f" | {rust.ms / python.ms:.2f}"
-            f" | {_megabytes(python.memory)} | {_megabytes(rust.memory)} |"
+            f"| {TITLES[event]} | {_time(python) if python else '-'} | {_time(rust)}"
+            f" | {f'{rust.ms / python.ms:.2f}' if python else '-'}"
+            f" | {_megabytes(python.memory) if python else '-'}"
+            f" | {_megabytes(rust.memory)} |"
         )
     lines.append("")
     for row in rows:
@@ -444,6 +463,11 @@ def ci_fitness(
     print(", ".join(f"{name} {value}" for name, value in facts.items() if value))
     print()
     print(report(rows))
+    if not any(row.side == "python" for row in rows):
+        print(
+            "\nOnly the Rust side was measured: the Python one cannot save a folder on"
+            " this disk, whose file numbers are longer than 64 bits."
+        )
     if results := os.environ.get(RESULTS_VARIABLE):
         hand_over(rows, Path(results))
     if json_to:

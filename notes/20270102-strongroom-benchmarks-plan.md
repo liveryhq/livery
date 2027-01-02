@@ -195,8 +195,10 @@ for phase 5.
 ### Phase 3: the benchmark extensions and CI
 
 - Status: active. Two pull requests: `fm bench` with both extensions, then CI, the
-  history and Windows. Both are built. Open are the first runs in CI, one per operating
-  system, which can only start once the workflow is on `main`.
+  history and Windows. Both are on `main`. `packages/rust/os` and `packages/rust/strongroom`
+  ran in CI on Linux, on Windows with NTFS and on a Dev Drive, and their results are in
+  the history. Open are the first runs on macOS, which wait until macOS runs in CI again,
+  and with them the end of the temporary coverage floor of `packages/extensions/benchmarks`.
 - Depends on: phase 2
 - Deliverables:
   - Two extensions, split like `coverage` and `nextest`, so that another language can
@@ -244,7 +246,8 @@ for phase 5.
 
 ### Phase 4: fix what was found
 
-- Status: active. The fixes below are made. The Windows numbers are open.
+- Status: active. The fixes below are made and measured on all three systems. Open is
+  Willem's answer.
 - Depends on: phase 1. The Windows numbers need phase 3.
 - Deliverables: each cause of phases 1 and 2 is fixed in the crate, and the comparison is
   measured again.
@@ -295,6 +298,43 @@ for phase 5.
 
 - Our tools read these documents one at a time, when they need one. They gain from
   `fetch_many` only once they ask for several together.
+- **Windows showed what Linux hid.** In the first run there, cleaning up took 727 ms with
+  the Rust one and 514 ms with the Python one. The Rust one asked the file system about
+  every object, several times, and a save into a map recorded and checked every value of
+  the changed nodes. Counted with `strace` on Linux:
+
+| Calls to the operating system | Before | After | Python |
+|---|---|---|---|
+| Delete half of 5,000 records and clean up | 83,758 | 21,722 | 2,017 |
+| Save 5,000 records, 50 at a time | 1,289,206 | 146,432 | 84,027 |
+
+- **Windows after that** (CI runner, 4 processors, NTFS, `8f0ca16f89`, median of ten runs):
+
+| Event | Python | Rust | Rust / Python | Memory, Python | Memory, Rust |
+|---|---|---|---|---|---|
+| Save the Rust compiler in a new store | 1840 ms | 1610 ms | 0.88 | 8.0 MiB | 4.1 MiB |
+| Place it in a new folder | 805 ms | 116 ms | 0.14 | 6.7 MiB | 3.9 MiB |
+| Check the folder that has it | 124 ms | 15 ms | 0.12 | 5.7 MiB | 1.8 MiB |
+| Read the tool index over HTTP | 428 ms | 130 ms | 0.30 | 11.4 MiB | 11.8 MiB |
+| Save 5,000 proof records, 50 at a time | 9220 ms | 3160 ms | 0.34 | 33.6 MiB | 16.7 MiB |
+| Look up 5,000 proof records | 5370 ms | 789 ms | 0.15 | 27.3 MiB | 6.9 MiB |
+| Delete half of them and clean up | 537 ms | 302 ms | 0.56 | 22.5 MiB | 18.8 MiB |
+
+- **Linux after that** (CI runner, 4 processors, ext4, the same commit):
+
+| Event | Python | Rust | Rust / Python | Memory, Python | Memory, Rust |
+|---|---|---|---|---|---|
+| Save the Rust compiler in a new store | 4210 ms | 4050 ms | 0.96 | 7.9 MiB | 9.1 MiB |
+| Place it in a new folder | 111 ms | 22 ms | 0.20 | 6.9 MiB | 9.8 MiB |
+| Check the folder that has it | 496 ms | 409 ms | 0.82 | 7.7 MiB | 8.2 MiB |
+| Read the tool index over HTTP | 195 ms | 61 ms | 0.31 | 11.4 MiB | 17.3 MiB |
+| Save 5,000 proof records, 50 at a time | 4610 ms | 1030 ms | 0.22 | 30.8 MiB | 18.4 MiB |
+| Look up 5,000 proof records | 2380 ms | 341 ms | 0.14 | 27.2 MiB | 11.8 MiB |
+| Delete half of them and clean up | 302 ms | 168 ms | 0.56 | 22.3 MiB | 23.1 MiB |
+
+- **A Dev Drive has no comparison.** The Python strongroom cannot save a folder on ReFS,
+  because the file numbers there are longer than 64 bits (#2652). `fm ci.fitness` measures
+  the Rust side alone on such a disk and says so.
 - **Known limits:** on Linux a placed file that is a hard link gets a new change time when
   another link to it is made or removed, so a check reads it again. A placed file that a
   power loss damaged is not reported by a check that trusts the recorded details.

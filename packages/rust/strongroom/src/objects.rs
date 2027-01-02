@@ -4,6 +4,7 @@
 //! pack range fetches, raw-tier `scrub`, `evict`, and crash-safe physical erasure
 //! (`spec/lifecycle.md`).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 #[cfg(feature = "fs")]
@@ -673,6 +674,10 @@ thread_local! {
     pub(crate) static INDEX_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How often this thread took `index/seal.lock`.
     pub(crate) static SEAL_LOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often this thread asked for the tombstone of one object.
+    pub(crate) static ERASED_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often this thread opened a pack to read one object.
+    pub(crate) static PACK_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The index at one moment, for many look-ups in a row.
@@ -721,6 +726,53 @@ impl IndexSnapshot<'_> {
         }
     }
 }
+
+/// Which objects are erased, for many questions in a row.
+///
+/// [`ObjectEngine::is_erased`] asks the file system about one object. This lists a folder of
+/// `objects/<alg>/` when it is asked about a third object in it, and answers from that list.
+///
+/// An erase takes `index/seal.lock`. A caller that has the lock gets the current answer,
+/// and one that does not must ask again with a new value once it has the lock.
+pub(crate) struct ErasedObjects<'e> {
+    engine: &'e ObjectEngine,
+    folders: RefCell<Vec<ErasedFolder>>,
+}
+
+#[derive(Clone)]
+enum ErasedFolder {
+    Asked(u8),
+    Listed(HashSet<[u8; DIGEST_SIZE]>),
+    /// It could not be listed, so each object is asked for.
+    Unlisted,
+}
+
+/// How often a folder is asked for one object before it is listed.
+const ASKS_BEFORE_LISTING: u8 = 2;
+
+impl ErasedObjects<'_> {
+    pub(crate) fn has(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        let folder = &mut self.folders.borrow_mut()[usize::from(digest[0])];
+        if let ErasedFolder::Asked(asked) = folder {
+            if *asked < ASKS_BEFORE_LISTING {
+                *asked += 1;
+                return self.engine.is_erased(digest);
+            }
+            *folder = self
+                .engine
+                .list_erased(digest[0])
+                .map_or(ErasedFolder::Unlisted, ErasedFolder::Listed);
+        }
+        match folder {
+            ErasedFolder::Listed(erased) => erased.contains(digest),
+            _ => self.engine.is_erased(digest),
+        }
+    }
+}
+
+/// A pack file that stays open for the next read, for many reads in a row.
+#[derive(Default)]
+pub(crate) struct OpenPack(Option<(String, RandomAccess)>);
 
 /// The index files as read once. `complete` is `false` when one of them could not be read,
 /// and such a copy is used once but not cached.
@@ -1629,12 +1681,19 @@ impl ObjectEngine {
     }
 
     /// Read `digest` from the pack that the last read index names, when that still works.
-    fn read_recalled(&self, digest: &[u8; DIGEST_SIZE]) -> Option<Arc<[u8]>> {
+    fn read_recalled(&self, digest: &[u8; DIGEST_SIZE], open: &mut OpenPack) -> Option<Arc<[u8]>> {
         let (rec, pack_name) = self.recall_packed(digest)?;
         // Every failure is left to the caller, which then asks the current index.
-        self.read_from_pack(&pack_name, rec.offset_or_size(), digest)
+        self.read_from_open_pack(&pack_name, Some(rec.offset_or_size()), digest, 0, open)
             .ok()
             .flatten()
+    }
+
+    /// The pack and the offset in it that the last read index names for `digest`, to put
+    /// many reads in the order of the files.
+    pub(crate) fn place_in_packs(&self, digest: &[u8; DIGEST_SIZE]) -> Option<(String, u64)> {
+        let (rec, pack_name) = self.recall_packed(digest)?;
+        Some((pack_name, rec.offset_or_size()))
     }
 
     pub(crate) fn open_dag_view(&self) -> Result<Arc<DagView>> {
@@ -1812,7 +1871,53 @@ impl ObjectEngine {
             .join(hex_encode(digest))
     }
 
+    /// Answer for many objects in a row which of them are erased.
+    pub(crate) fn erased_objects(&self) -> ErasedObjects<'_> {
+        ErasedObjects {
+            engine: self,
+            folders: RefCell::new(vec![ErasedFolder::Asked(0); 256]),
+        }
+    }
+
+    /// The erased objects whose digest starts with `first`, or `None` when that folder
+    /// cannot be listed.
+    fn list_erased(&self, first: u8) -> Option<HashSet<[u8; DIGEST_SIZE]>> {
+        #[cfg(feature = "fs")]
+        if let Some(ref lt) = self.local {
+            let fan = hex_encode(&[first]);
+            let dir = lt
+                .root()
+                .join("objects")
+                .join(self.manifest.algorithm().as_str())
+                .join(&fan);
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    return Some(HashSet::new());
+                }
+                Err(_) => return None,
+            };
+            let mut erased = HashSet::new();
+            for entry in entries {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                if let Some(rest) = name.to_str().and_then(|n| n.strip_suffix(".tombstone"))
+                    && let Some(digest) =
+                        hex_decode_exact::<DIGEST_SIZE>(&format!("{fan}{rest}"), false)
+                    && entry.path().is_file()
+                {
+                    erased.insert(digest);
+                }
+            }
+            return Some(erased);
+        }
+        let _ = first;
+        None
+    }
+
     pub(crate) fn is_erased(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        #[cfg(test)]
+        ERASED_CHECKS.with(|n| n.set(n.get() + 1));
         #[cfg(feature = "fs")]
         if let Some(ref lt) = self.local {
             let hex = hex_encode(digest);
@@ -1942,7 +2047,7 @@ impl ObjectEngine {
         Ok(None)
     }
 
-    fn is_labelled_structured(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+    pub(crate) fn is_labelled_structured(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
         self.lookup_midx(digest)
             .is_some_and(|(rec, _)| rec.kind_hint() == KIND_HINT_STRUCTURED)
     }
@@ -2126,13 +2231,14 @@ impl ObjectEngine {
             io_at(fs::create_dir_all(&pack_dir), "create_dir_all", &pack_dir)?;
         }
         let alg = self.manifest.algorithm();
+        let erased = self.erased_objects();
         let mut sealed = Vec::with_capacity(batches.len());
 
         for batch_entries in batches {
             let mut filtered = Vec::with_capacity(batch_entries.len());
             let mut hints = HashMap::with_capacity(batch_entries.len());
             for entry in batch_entries {
-                if self.is_erased(entry.digest()) {
+                if erased.has(entry.digest()) {
                     if strict_erased {
                         return Err(StoreError::ErasedObject {
                             message: format!(
@@ -2260,7 +2366,8 @@ impl ObjectEngine {
         let saved = self.with_writer_lease(|| {
             stage.write_pending()?;
             self.with_seal_lock(|| {
-                stage.withdraw(&self.policy, |digest| self.is_erased(digest))?;
+                let erased = self.erased_objects();
+                stage.withdraw(&self.policy, |digest| erased.has(digest))?;
                 let mut sealed = stage.publish_locked(self)?;
                 sealed.extend(self.seal_pack_batches_locked(&[stage.take_pending()], false)?);
                 self.record_published_in_index_locked(
@@ -2443,7 +2550,8 @@ impl ObjectEngine {
         all_loose.extend_from_slice(new_loose);
 
         if let Ok(base_reader) = self.open_midx_reader_verified() {
-            let is_loose = |d: &[u8; DIGEST_SIZE]| !self.is_erased(d) && self.loose_exists(d);
+            let erased = self.erased_objects();
+            let is_loose = |d: &[u8; DIGEST_SIZE]| !erased.has(d) && self.loose_exists(d);
             if let Ok(midx_bytes) = fold_midx_streaming(
                 &base_reader,
                 &all_packs,
@@ -2499,6 +2607,7 @@ impl ObjectEngine {
         exclude_packs: &BTreeSet<String>,
         exclude_loose: &BTreeSet<[u8; DIGEST_SIZE]>,
     ) -> Result<(MultiPackIndex, Vec<u8>)> {
+        let erased = self.erased_objects();
         let mut pack_names = Vec::new();
         let mut records_by_digest: BTreeMap<[u8; DIGEST_SIZE], MidxRecord> = BTreeMap::new();
 
@@ -2530,7 +2639,7 @@ impl ObjectEngine {
             )?;
             pack_names.push(pack_name);
             for row in idx.iter() {
-                if self.is_erased(&row.digest) {
+                if erased.has(&row.digest) {
                     continue;
                 }
                 let mut kh_buf = [0u8; 1];
@@ -2566,7 +2675,7 @@ impl ObjectEngine {
                     message: format!("loose object {key} digest mismatch"),
                 });
             }
-            if exclude_loose.contains(&digest) || self.is_erased(&digest) {
+            if exclude_loose.contains(&digest) || erased.has(&digest) {
                 continue;
             }
             // A loose file carries no label, so its bytes decide.
@@ -2703,6 +2812,20 @@ impl ObjectEngine {
         digest: &[u8; DIGEST_SIZE],
         depth: usize,
     ) -> Result<Option<Arc<[u8]>>> {
+        let mut open = OpenPack::default();
+        self.read_from_open_pack(pack_name, offset_hint, digest, depth, &mut open)
+    }
+
+    /// Read one packed entry, from the file in `open` when that is the right pack. The file
+    /// that was read stays in `open`.
+    fn read_from_open_pack(
+        &self,
+        pack_name: &str,
+        offset_hint: Option<u64>,
+        digest: &[u8; DIGEST_SIZE],
+        depth: usize,
+        open: &mut OpenPack,
+    ) -> Result<Option<Arc<[u8]>>> {
         if depth > MAX_PACK_REF_DEPTH {
             return Err(StoreError::format(
                 FormatErrorKind::MaxDepth,
@@ -2757,34 +2880,15 @@ impl ObjectEngine {
         }
         let slice_len = usize::try_from(span_u64).unwrap_or(usize::MAX);
 
-        let pack_key = format!("objects/pack/{pack_name}");
-        let pack_io = match RandomAccess::open_tier(
-            &self.tier,
-            #[cfg(feature = "fs")]
-            self.local.as_ref(),
-            &pack_key,
-        ) {
-            Ok(io) => io,
-            Err(StoreError::MissingObject { .. }) => return Ok(None),
-            Err(other) => return Err(other),
-        };
-
-        let mut hdr_head = [0u8; 16];
-        pack_io.read_exact_at(0, &mut hdr_head)?;
-        if &hdr_head[..8] != crate::pack::MAGIC_PACK {
-            return Err(StoreError::format(
-                FormatErrorKind::BadMagic,
-                "pack magic must be b\"SRPACK\\x00\\x01\"",
-            ));
+        if !matches!(&open.0, Some((name, _)) if name == pack_name) {
+            // Two packs are never open at the same time.
+            open.0 = None;
+            let Some(io) = self.open_pack(pack_name)? else {
+                return Ok(None);
+            };
+            open.0 = Some((pack_name.to_owned(), io));
         }
-        let p_flags = u16::from_be_bytes([hdr_head[8], hdr_head[9]]);
-        let p_res = u16::from_be_bytes([hdr_head[10], hdr_head[11]]);
-        if p_flags != 0 || p_res != 0 {
-            return Err(StoreError::format(
-                FormatErrorKind::UnsupportedFlags,
-                "on-disk pack header flags or reserved bits are non-zero",
-            ));
-        }
+        let (_, pack_io) = open.0.as_ref().expect("the pack was just opened");
 
         let mut raw = vec![0u8; slice_len];
         pack_io.read_exact_at(entry_offset, &mut raw)?;
@@ -2819,7 +2923,7 @@ impl ObjectEngine {
                 )
             })?;
             Some(
-                self.read_from_pack_with_depth(pack_name, None, &ref_d, depth + 1)?
+                self.read_from_open_pack(pack_name, None, &ref_d, depth + 1, open)?
                     .ok_or_else(|| {
                         StoreError::format(
                             FormatErrorKind::MissingRefTarget,
@@ -2853,6 +2957,37 @@ impl ObjectEngine {
             .plain_cache
             .insert(*digest, Arc::clone(&arc_plain));
         Ok(Some(arc_plain))
+    }
+
+    /// Open a pack and check its header. `None` when it does not exist.
+    fn open_pack(&self, pack_name: &str) -> Result<Option<RandomAccess>> {
+        #[cfg(test)]
+        PACK_OPENS.with(|n| n.set(n.get() + 1));
+        let pack_io = match RandomAccess::open_tier(
+            &self.tier,
+            #[cfg(feature = "fs")]
+            self.local.as_ref(),
+            &format!("objects/pack/{pack_name}"),
+        ) {
+            Ok(io) => io,
+            Err(StoreError::MissingObject { .. }) => return Ok(None),
+            Err(other) => return Err(other),
+        };
+        let mut head = [0u8; 16];
+        pack_io.read_exact_at(0, &mut head)?;
+        if &head[..8] != crate::pack::MAGIC_PACK {
+            return Err(StoreError::format(
+                FormatErrorKind::BadMagic,
+                "pack magic must be b\"SRPACK\\x00\\x01\"",
+            ));
+        }
+        if head[8..12] != [0; 4] {
+            return Err(StoreError::format(
+                FormatErrorKind::UnsupportedFlags,
+                "on-disk pack header flags or reserved bits are non-zero",
+            ));
+        }
+        Ok(Some(pack_io))
     }
 
     /// Return where `digest` is now, for a caller that only wants to know.
@@ -3518,7 +3653,17 @@ impl ObjectEngine {
                 message: format!("object {} is erased", hex_encode(digest)),
             });
         }
-        if let Some(found) = self.read_recalled(digest) {
+        self.get_local_not_erased(digest, &mut OpenPack::default())
+    }
+
+    /// As [`Self::get_local`], for a caller that knows that `digest` is not erased and
+    /// reads many objects.
+    pub(crate) fn get_local_not_erased(
+        &self,
+        digest: &[u8; DIGEST_SIZE],
+        open: &mut OpenPack,
+    ) -> Result<Vec<u8>> {
+        if let Some(found) = self.read_recalled(digest, open) {
             return Ok(found.to_vec());
         }
         for attempt in 0..2 {
@@ -3596,7 +3741,7 @@ impl ObjectEngine {
 
         // 1. Packed entry: decompress and verify whole on open (retrying midx once on
         // concurrent compact swap).
-        if let Some(plain) = self.read_recalled(digest) {
+        if let Some(plain) = self.read_recalled(digest, &mut OpenPack::default()) {
             return Ok(ObjectReader::in_memory(plain));
         }
         for attempt in 0..2 {
@@ -4080,6 +4225,8 @@ impl ObjectEngine {
             .plain_cache
             .remove(digest);
 
+        let erased = self.erased_objects();
+        let index = self.index_snapshot();
         let mut superseded = BTreeSet::new();
         let mut survivor_batches: Vec<Vec<PackInputEntry>> = Vec::new();
 
@@ -4097,7 +4244,7 @@ impl ObjectEngine {
             let pack_data = self.tier.get(key, None)?;
             let mut survivors = Vec::with_capacity(idx.len().saturating_sub(1));
             for row in idx.iter() {
-                if &row.digest == digest || self.is_erased(&row.digest) {
+                if &row.digest == digest || erased.has(&row.digest) {
                     continue;
                 }
                 let plain = pack_read_entry_bounded(
@@ -4136,7 +4283,8 @@ impl ObjectEngine {
                     .copied()
                     .unwrap_or(0)
                     .max(
-                        self.lookup_midx(&row.digest)
+                        index
+                            .lookup(&row.digest)
                             .map_or(0, |(rec, _)| rec.kind_hint()),
                     );
                 survivors.push(PackInputEntry::new(
@@ -4221,6 +4369,7 @@ impl ObjectEngine {
     /// the first bad pack.
     pub(crate) fn scrub(&self) -> Result<crate::store::ScrubReport> {
         let alg = self.manifest.algorithm();
+        let erased = self.erased_objects();
         let mut checked_digests: BTreeSet<[u8; DIGEST_SIZE]> = BTreeSet::new();
         let mut corrupt_digests: BTreeSet<[u8; DIGEST_SIZE]> = BTreeSet::new();
 
@@ -4231,7 +4380,7 @@ impl ObjectEngine {
         let mut indexed_seen: HashSet<[u8; DIGEST_SIZE]> = HashSet::new();
         let (_, overlay) = self.refresh_midx_view();
         for (d, (rec, p_opt)) in &overlay.entries {
-            if self.is_erased(d) || !indexed_seen.insert(*d) {
+            if erased.has(d) || !indexed_seen.insert(*d) {
                 continue;
             }
             if rec.pack_id() == LOOSE_PACK_ID {
@@ -4247,7 +4396,7 @@ impl ObjectEngine {
             && let Ok(midx) = decode_midx(&midx_raw, alg)
         {
             for rec in midx.iter() {
-                if self.is_erased(rec.digest()) || !indexed_seen.insert(*rec.digest()) {
+                if erased.has(rec.digest()) || !indexed_seen.insert(*rec.digest()) {
                     continue;
                 }
                 if rec.pack_id() == LOOSE_PACK_ID {
@@ -4302,7 +4451,7 @@ impl ObjectEngine {
                 continue;
             };
             for row in idx.iter() {
-                if self.is_erased(&row.digest) {
+                if erased.has(&row.digest) {
                     continue;
                 }
                 checked_digests.insert(row.digest);
@@ -4346,7 +4495,7 @@ impl ObjectEngine {
             let Some(expected_d) = hex_decode_exact::<DIGEST_SIZE>(&hex_name, false) else {
                 continue;
             };
-            if self.is_erased(&expected_d) {
+            if erased.has(&expected_d) {
                 continue;
             }
             seen_loose.insert(expected_d);

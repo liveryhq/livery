@@ -26,7 +26,7 @@ use crate::digest::{DIGEST_SIZE, Digest, hex_encode};
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::Profile;
 use crate::midx::{LOOSE_PACK_ID, MultiPackIndex};
-use crate::objects::{KIND_HINT_STRUCTURED, ObjectEngine};
+use crate::objects::{ErasedObjects, KIND_HINT_STRUCTURED, ObjectEngine, OpenPack};
 use crate::prolly::{MapKind, ProllyNode, decode_prolly_node, decode_ref_candidates_raw};
 use crate::recipe::{Recipe, RecipeSegment};
 #[cfg(feature = "fs")]
@@ -297,7 +297,7 @@ pub(crate) type WalkOutcome = (BTreeSet<[u8; DIGEST_SIZE]>, Option<Vec<u8>>);
 
 /// What a walk does with a structured object that is not stored here.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum MissingNodes {
+pub(crate) enum MissingNodes {
     /// Fail: what it kept alive is unknown.
     Refuse,
     /// Go on without it. The roots of a batch or a view in progress can name objects that
@@ -309,7 +309,7 @@ enum MissingNodes {
 
 /// Where walks ended before they ran out of references.
 #[derive(Default)]
-struct WalkEnds {
+pub(crate) struct WalkEnds {
     /// Every version at which some namespace cut its history.
     cuts: BTreeSet<[u8; DIGEST_SIZE]>,
     /// The cuts that ended a walk. Without them a later walk fails on the missing parent.
@@ -319,8 +319,9 @@ struct WalkEnds {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn walk_reachable_into(
+pub(crate) fn walk_reachable_into(
     engine: &ObjectEngine,
+    erased: &ErasedObjects<'_>,
     roots: &[([u8; DIGEST_SIZE], WalkTag)],
     pruned: &BTreeSet<[u8; DIGEST_SIZE]>,
     midx: Option<&MultiPackIndex>,
@@ -343,47 +344,68 @@ fn walk_reachable_into(
         extra.insert(*digest);
     };
 
+    let mut open = OpenPack::default();
     let mut seen_versions: HashSet<[u8; DIGEST_SIZE]> = HashSet::new();
     let mut work: Vec<([u8; DIGEST_SIZE], WalkTag)> = roots.to_vec();
+    // Objects that are read only to see what they are. There can be one for each key of a
+    // map, so they wait and are read in the order of the pack files.
+    let mut to_inspect: Vec<[u8; DIGEST_SIZE]> = Vec::new();
+    let mut inspecting: Vec<[u8; DIGEST_SIZE]> = Vec::new();
 
-    while let Some((digest, tag)) = work.pop() {
-        if tag == WalkTag::Version && pruned.contains(&digest) {
-            ends.met_cuts.insert(digest);
-            continue;
-        }
-        if engine.is_erased(&digest) {
-            continue;
-        }
-
-        if tag == WalkTag::LeafBlob {
-            mark(&digest, bitset, marked_extra);
-            continue;
-        }
-
-        if tag == WalkTag::UntypedRoot
-            && !inspect
-            && let Some(m) = midx
-            && !m
-                .lookup(&digest)
-                .is_some_and(|r| r.kind_hint() == KIND_HINT_STRUCTURED)
-        {
-            mark(&digest, bitset, marked_extra);
-            continue;
-        }
-
-        mark(&digest, bitset, marked_extra);
-
-        if tag == WalkTag::Version {
-            if !seen_versions.insert(digest) {
+    loop {
+        let (digest, tag) = if let Some((digest, tag)) = work.pop() {
+            if tag == WalkTag::Version && pruned.contains(&digest) {
+                ends.met_cuts.insert(digest);
                 continue;
             }
-        } else if !seen_unscoped.insert(digest) {
-            continue;
-        }
+            if erased.has(&digest) {
+                continue;
+            }
+            mark(&digest, bitset, marked_extra);
 
-        let data = match engine.get_local(&digest) {
+            let is_labelled_leaf = tag == WalkTag::UntypedRoot
+                && !inspect
+                && midx.is_some_and(|m| {
+                    m.lookup(&digest)
+                        .is_none_or(|r| r.kind_hint() != KIND_HINT_STRUCTURED)
+                });
+            if tag == WalkTag::LeafBlob || is_labelled_leaf {
+                continue;
+            }
+            let is_new = if tag == WalkTag::Version {
+                seen_versions.insert(digest)
+            } else {
+                seen_unscoped.insert(digest)
+            };
+            if !is_new {
+                continue;
+            }
+            if tag == WalkTag::UntypedRoot {
+                to_inspect.push(digest);
+                continue;
+            }
+            (digest, tag)
+        } else {
+            if inspecting.is_empty() {
+                inspecting = std::mem::take(&mut to_inspect);
+                // Backwards, because the last one is taken first.
+                if let Some(m) = midx {
+                    inspecting.sort_by_cached_key(|d| {
+                        let place = m.lookup(d).map(|r| (r.pack_id(), r.offset_or_size()));
+                        std::cmp::Reverse(place)
+                    });
+                } else {
+                    inspecting.sort_by_cached_key(|d| std::cmp::Reverse(engine.place_in_packs(d)));
+                }
+            }
+            let Some(digest) = inspecting.pop() else {
+                return Ok(());
+            };
+            (digest, WalkTag::UntypedRoot)
+        };
+
+        let data = match engine.get_local_not_erased(&digest, &mut open) {
             Ok(b) => b,
-            Err(StoreError::ErasedObject { .. }) => continue,
             // The namespace that cut its history here let this version go, and a ref from
             // elsewhere leads to a version after the cut.
             Err(StoreError::MissingObject { .. })
@@ -392,6 +414,8 @@ fn walk_reachable_into(
                 ends.met_cuts.insert(digest);
                 continue;
             }
+            // Erased since `erased` was asked.
+            Err(StoreError::MissingObject { .. }) if engine.is_erased(&digest) => continue,
             Err(StoreError::MissingObject { .. }) if missing != MissingNodes::Refuse => {
                 ends.skipped_missing = true;
                 // Not seen: another root that needs this object must still fail on it.
@@ -402,33 +426,9 @@ fn walk_reachable_into(
         };
 
         if tag == WalkTag::Version {
-            let ver = Version::decode(&data)?;
-            work.push((*ver.tree(), WalkTag::Directory));
-            for parent in ver.parents() {
-                work.push((*parent, WalkTag::Version));
-            }
-            for att_d in ver.attachments().values() {
-                work.push((*att_d, WalkTag::UntypedRoot));
-            }
-            if let Some(rcpt) = ver.receipt() {
-                work.push((*rcpt, WalkTag::UntypedRoot));
-            }
+            enqueue_version(&Version::decode(&data)?, &mut work);
         } else if tag == WalkTag::Recipe {
-            let recipe = Recipe::decode(&data)?;
-            for seg in recipe.segments() {
-                match seg {
-                    RecipeSegment::Chunk { digest: cd, .. }
-                    | RecipeSegment::Slice { digest: cd, .. } => {
-                        if !engine.is_erased(cd) {
-                            mark(cd, bitset, marked_extra);
-                        }
-                    }
-                    RecipeSegment::Span { digest: sd, .. } => {
-                        work.push((*sd, WalkTag::Recipe));
-                    }
-                    RecipeSegment::Literal { .. } | RecipeSegment::Hole { .. } => {}
-                }
-            }
+            enqueue_recipe(&Recipe::decode(&data)?, &mut work);
         } else if tag == WalkTag::Directory {
             if data.starts_with(b"\x84\x44SRT1") {
                 let tree = Tree::decode(&data, Profile::Permissive)?;
@@ -451,33 +451,11 @@ fn walk_reachable_into(
             }
         } else if data.starts_with(b"\x86\x44SRV1") {
             if let Ok(ver) = Version::decode(&data) {
-                work.push((*ver.tree(), WalkTag::Directory));
-                for parent in ver.parents() {
-                    work.push((*parent, WalkTag::Version));
-                }
-                for att_d in ver.attachments().values() {
-                    work.push((*att_d, WalkTag::UntypedRoot));
-                }
-                if let Some(rcpt) = ver.receipt() {
-                    work.push((*rcpt, WalkTag::UntypedRoot));
-                }
+                enqueue_version(&ver, &mut work);
             }
         } else if data.starts_with(b"\x84\x44SRR1") {
             if let Ok(recipe) = Recipe::decode(&data) {
-                for seg in recipe.segments() {
-                    match seg {
-                        RecipeSegment::Chunk { digest: cd, .. }
-                        | RecipeSegment::Slice { digest: cd, .. } => {
-                            if !engine.is_erased(cd) {
-                                mark(cd, bitset, marked_extra);
-                            }
-                        }
-                        RecipeSegment::Span { digest: sd, .. } => {
-                            work.push((*sd, WalkTag::Recipe));
-                        }
-                        RecipeSegment::Literal { .. } | RecipeSegment::Hole { .. } => {}
-                    }
-                }
+                enqueue_recipe(&recipe, &mut work);
             }
         } else if data.starts_with(b"\x83\x44SRA1")
             && let Ok(ann) = Annotation::decode(&data)
@@ -485,10 +463,32 @@ fn walk_reachable_into(
             work.push((*ann.target(), WalkTag::UntypedRoot));
         }
     }
-    Ok(())
 }
 
-fn enqueue_prolly_node(
+fn enqueue_version(ver: &Version, work: &mut Vec<([u8; DIGEST_SIZE], WalkTag)>) {
+    work.push((*ver.tree(), WalkTag::Directory));
+    for parent in ver.parents() {
+        work.push((*parent, WalkTag::Version));
+    }
+    for attached in ver.attachments().values().chain(ver.receipt()) {
+        work.push((*attached, WalkTag::UntypedRoot));
+    }
+}
+
+fn enqueue_recipe(recipe: &Recipe, work: &mut Vec<([u8; DIGEST_SIZE], WalkTag)>) {
+    for seg in recipe.segments() {
+        match seg {
+            RecipeSegment::Chunk { digest, .. } | RecipeSegment::Slice { digest, .. } => {
+                work.push((*digest, WalkTag::LeafBlob));
+            }
+            RecipeSegment::Span { digest, .. } => work.push((*digest, WalkTag::Recipe)),
+            RecipeSegment::Literal { .. } | RecipeSegment::Hole { .. } => {}
+        }
+    }
+}
+
+/// Add what a map node names. The values of a generic map are only followed when asked.
+pub(crate) fn enqueue_prolly_node(
     node: ProllyNode,
     follow_generic: bool,
     work: &mut Vec<([u8; DIGEST_SIZE], WalkTag)>,
@@ -556,6 +556,7 @@ pub(crate) fn walk_reachable(
     let mut seen_unscoped: HashSet<[u8; DIGEST_SIZE]> = HashSet::new();
     walk_reachable_into(
         engine,
+        &engine.erased_objects(),
         roots,
         pruned,
         midx,
@@ -866,6 +867,7 @@ impl SweepMarks {
     fn mark_roots(
         &mut self,
         engine: &ObjectEngine,
+        erased: &ErasedObjects<'_>,
         midx: &MultiPackIndex,
         ns_heads: &[(String, [u8; DIGEST_SIZE])],
         unscoped_roots: &[([u8; DIGEST_SIZE], WalkTag)],
@@ -876,6 +878,7 @@ impl SweepMarks {
         for (ns, head) in ns_heads {
             walk_reachable_into(
                 engine,
+                erased,
                 &[(*head, WalkTag::Version)],
                 cuts_by_ns.get(ns).unwrap_or(&empty_cuts),
                 Some(midx),
@@ -888,6 +891,7 @@ impl SweepMarks {
         }
         walk_reachable_into(
             engine,
+            erased,
             unscoped_roots,
             &empty_cuts,
             Some(midx),
@@ -906,6 +910,7 @@ impl SweepMarks {
     fn mark_leases(
         &mut self,
         engine: &ObjectEngine,
+        erased: &ErasedObjects<'_>,
         midx: &MultiPackIndex,
         roots: &[([u8; DIGEST_SIZE], WalkTag)],
         seen: &mut HashSet<[u8; DIGEST_SIZE]>,
@@ -913,6 +918,7 @@ impl SweepMarks {
         self.ends.skipped_missing = false;
         walk_reachable_into(
             engine,
+            erased,
             roots,
             &BTreeSet::new(),
             Some(midx),
@@ -1011,15 +1017,18 @@ pub(crate) fn sweep(
         complete: HashSet::new(),
         ends: WalkEnds::default(),
     };
+    let erased = engine.erased_objects();
     marks.mark_roots(
         engine,
+        &erased,
         &midx,
         &scanned.ns_heads,
         &unscoped_roots,
         &cuts_by_ns,
     )?;
     let mut seen_by_leases = HashSet::new();
-    let leases_complete = marks.mark_leases(engine, &midx, &writer_roots, &mut seen_by_leases)?;
+    let leases_complete =
+        marks.mark_leases(engine, &erased, &midx, &writer_roots, &mut seen_by_leases)?;
     let mut live_set = collect_live_set(
         &midx,
         marks.bitset.as_ref().expect("midx bitset"),
@@ -1062,8 +1071,11 @@ pub(crate) fn sweep(
             &mut seen_views,
             forget_missing_views,
         )?;
+        // An object can have been erased since the last answer.
+        let erased = engine.erased_objects();
         marks.mark_roots(
             engine,
+            &erased,
             &midx,
             &late_scanned.ns_heads,
             &late_scanned.unscoped_roots,
@@ -1072,8 +1084,13 @@ pub(crate) fn sweep(
         if !leases_complete {
             seen_by_leases.clear();
         }
-        let late_leases_complete =
-            marks.mark_leases(engine, &midx, &late_writer_roots, &mut seen_by_leases)?;
+        let late_leases_complete = marks.mark_leases(
+            engine,
+            &erased,
+            &midx,
+            &late_writer_roots,
+            &mut seen_by_leases,
+        )?;
         let bitset = marks.bitset.take().expect("locked midx bitset");
         live_set.extend(collect_live_set(&midx, &bitset, &marks.extra));
 

@@ -5268,3 +5268,40 @@ fn pack_range_reader_seal_tombstones_and_scrub_corruption_attribution() {
         assert_eq!(lt.list("refs/main", None).unwrap().len(), 1);
     }
 }
+
+#[test]
+fn an_index_on_disk_is_searched_right_at_every_size() {
+    let tmp = TempDir::new("index-sizes");
+    let digest = |index: usize| {
+        let mut digest = [0xAB; DIGEST_SIZE];
+        digest[1..9].copy_from_slice(&(index as u64).to_be_bytes());
+        digest
+    };
+    // More than one block of pack names.
+    let packs: Vec<_> = (0..400).map(|n| format!("{n:064}.pack")).collect();
+    for count in [0, 1, 2, 63, 64, 65, 129, 1000] {
+        // The even ones are absent.
+        let records: Vec<_> = (0..count)
+            .map(|n| MidxRecord::new(digest(2 * n + 1), 400, n as u64 + 16, 7, 0, 0).unwrap())
+            .collect();
+        let path = tmp.path().join(format!("midx{count}"));
+        fs::write(
+            &path,
+            build_midx(&packs, &records, Algorithm::Sha256).unwrap(),
+        )
+        .unwrap();
+        let reader = MidxFileReader::open(&path).unwrap();
+        assert_eq!(reader.pack_names(), packs);
+        for n in 0..count {
+            let found = reader.lookup(&digest(2 * n + 1)).unwrap().unwrap();
+            assert_eq!(found.offset_or_size(), n as u64 + 16, "{n} of {count}");
+        }
+        for n in 0..=count {
+            assert_eq!(
+                reader.lookup(&digest(2 * n)).unwrap(),
+                None,
+                "{n} of {count}"
+            );
+        }
+    }
+}

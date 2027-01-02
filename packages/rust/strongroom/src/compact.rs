@@ -266,13 +266,14 @@ pub(crate) fn compact(
     let mut rewritten_packs: Vec<RewrittenPackRow> = Vec::new();
 
     // 1. Decide from the indexes alone which packs are written again.
+    let erased = engine.erased_objects();
     let mut must_rewrite = false;
     let mut to_rewrite: Vec<(&ListedPack, PackIndex)> = Vec::new();
     for pack in &pack_files {
         let idx = decode_idx(&pack.idx_bytes, alg)?;
         let is_fresh =
             raw_live.is_some() && pack_is_fresh(engine, &pack.key, effective_cutoff_ns, started_ns);
-        let has_erased = idx.digests().iter().any(|d| engine.is_erased(d));
+        let has_erased = idx.digests().iter().any(|d| erased.has(d));
         let has_dead = has_erased
             || raw_live
                 .as_ref()
@@ -312,9 +313,10 @@ pub(crate) fn compact(
             Err(StoreError::MissingObject { .. }) => continue,
             Err(other) => return Err(other),
         };
+        let index = engine.index_snapshot();
         let mut omitted_in_this_pack = Vec::new();
         for row in idx.iter() {
-            if engine.is_erased(&row.digest) {
+            if erased.has(&row.digest) {
                 continue;
             }
             if let Some(ref live) = raw_live
@@ -330,8 +332,8 @@ pub(crate) fn compact(
                 .copied()
                 .unwrap_or(0);
             let known = hints.entry(row.digest).or_insert_with(|| {
-                engine
-                    .lookup_midx(&row.digest)
+                index
+                    .lookup(&row.digest)
                     .map_or(kh, |(rec, _)| rec.kind_hint())
             });
             *known = kh.max(*known);
@@ -578,6 +580,8 @@ pub(crate) fn compact(
 
     let seal_guard = engine.acquire_seal_lock()?;
     let res = (|| -> Result<(usize, u64)> {
+        // An object can have been erased since the last answer.
+        let erased = engine.erased_objects();
         if let Some(ref live) = raw_live
             && rewritten_packs
                 .iter()
@@ -637,9 +641,7 @@ pub(crate) fn compact(
                         .get(&format!("objects/pack/{stem}.idx"), None)?;
                     let idx = decode_idx(&idx_raw, alg)?;
                     for &(d, off) in omitted {
-                        if rescued_set.contains(&d)
-                            && !used_digests.contains(&d)
-                            && !engine.is_erased(&d)
+                        if rescued_set.contains(&d) && !used_digests.contains(&d) && !erased.has(&d)
                         {
                             let plain = pack_read_entry_bounded(
                                 &pack_data,
@@ -677,11 +679,11 @@ pub(crate) fn compact(
         }
 
         // An erase since planning also concerns the packs that are already written.
-        stage.withdraw(policy, |d| engine.is_erased(d))?;
+        stage.withdraw(policy, |d| erased.has(d))?;
         entries.extend(stage.take_pending());
         let live_entries: Vec<PackInputEntry> = entries
             .into_iter()
-            .filter(|e| !engine.is_erased(e.digest()))
+            .filter(|e| !erased.has(e.digest()))
             .collect();
         // An erase since planning can have taken the base or the dictionary of an entry that
         // stays. Such an entry is stored whole instead.

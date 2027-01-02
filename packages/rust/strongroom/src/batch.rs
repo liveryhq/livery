@@ -2,6 +2,7 @@
 //! append-only `index/writers/<id>.roots` deduplication leases, `pack_target` rollover,
 //! and `FastCDC` streaming ingestion (`spec/lifecycle.md`).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 #[cfg(feature = "fs")]
@@ -37,7 +38,7 @@ use crate::objects::{
 };
 use crate::pack::PackInputEntry;
 use crate::pack_stage::{PackStage, encode_entry};
-use crate::prolly::{DEFAULT_BOUNDARY_MASK, MapKind};
+use crate::prolly::{DEFAULT_BOUNDARY_MASK, MapKind, decode_prolly_node};
 use crate::prolly_map::{
     BlockStore, MapMutation, prolly_apply_mutations, prolly_build_from_sorted,
 };
@@ -47,6 +48,7 @@ use crate::recipe::{Recipe, RecipeSegment};
 use crate::records::WriterLease;
 use crate::refs::{RefCommitOptions, RefExpect, StagedRefOp, commit_batch_refs};
 use crate::store::Store;
+use crate::sweep::enqueue_prolly_node;
 #[cfg(feature = "fs")]
 use crate::tier::io_at;
 use crate::tree::Tree;
@@ -95,6 +97,8 @@ pub struct WriteBatch<'a> {
     lease_path: Option<PathBuf>,
     roots_log: RootsLog,
     recorded_roots: HashSet<[u8; DIGEST_SIZE]>,
+    /// Objects below a recorded root that an edit read. A sweep keeps them with that root.
+    below_recorded: HashSet<[u8; DIGEST_SIZE]>,
     /// Objects that go in packs.
     packed: PackStage,
     /// Objects that were already stored, with `fallback_bytes` of plain bytes in total.
@@ -177,6 +181,7 @@ impl<'a> WriteBatch<'a> {
                     file: roots_file,
                 },
                 recorded_roots: HashSet::new(),
+                below_recorded: HashSet::new(),
                 packed,
                 dedup_small_fallback: HashMap::new(),
                 fallback_bytes: 0,
@@ -203,6 +208,7 @@ impl<'a> WriteBatch<'a> {
                 dirty: false,
             },
             recorded_roots: HashSet::new(),
+            below_recorded: HashSet::new(),
             packed,
             dedup_small_fallback: HashMap::new(),
             fallback_bytes: 0,
@@ -364,12 +370,17 @@ impl<'a> WriteBatch<'a> {
     /// so that a sweep during this batch keeps it.
     ///
     /// The commit checks that they are still there. An object that is absent now is left
-    /// alone: a store may hold a tree without all of its files.
+    /// alone: a store may hold a tree without all of its files. An object below a recorded
+    /// root is left out: a sweep keeps it with that root, and the commit looks below a root
+    /// that a sweep did not reach.
     fn protect_children(&mut self, digest: &[u8; DIGEST_SIZE], data: &[u8]) -> Result<()> {
         let engine = Arc::clone(self.engine());
         let mut index = None;
         for child in crate::bundle::structured_children(&engine, digest, data)? {
-            if self.recorded_roots.contains(&child) || self.is_privately_staged(&child) {
+            if self.recorded_roots.contains(&child)
+                || self.below_recorded.contains(&child)
+                || self.is_privately_staged(&child)
+            {
                 continue;
             }
             let index = index.get_or_insert_with(|| engine.index_snapshot());
@@ -1129,7 +1140,10 @@ impl<'a> WriteBatch<'a> {
             }
             None => None,
         };
-        let mut bs = BatchBlockStore::new(self);
+        let mut bs = EditBlockStore {
+            batch: self,
+            below: RefCell::new(HashSet::new()),
+        };
         let new_raw = prolly_apply_mutations(
             &mut bs,
             raw_root.as_ref(),
@@ -1312,8 +1326,9 @@ impl<'a> WriteBatch<'a> {
                 .map(|(d, _)| d)
                 .chain(self.packed.digests())
                 .chain(fallback_drained.keys());
+            let erased = engine.erased_objects();
             for digest in staged {
-                if engine.is_erased(digest) {
+                if erased.has(digest) {
                     #[cfg(feature = "fs")]
                     for (_, rem) in &loose_drained {
                         if let StagedLooseData::TempFile(ref p) = rem.data {
@@ -1540,6 +1555,46 @@ impl BlockStore for BatchBlockStore<'_, '_> {
     }
 
     fn put_block(&mut self, data: &[u8]) -> Result<[u8; DIGEST_SIZE]> {
+        self.batch.put_raw(data, None, KIND_HINT_STRUCTURED)
+    }
+}
+
+/// The [`BlockStore`] of an edit of a stored map.
+///
+/// It notes what the nodes of the old map name, so that the batch does not record each of
+/// those objects again for the new nodes that name them too.
+struct EditBlockStore<'b, 'a> {
+    batch: &'b mut WriteBatch<'a>,
+    /// What was noted since the last new node.
+    below: RefCell<HashSet<[u8; DIGEST_SIZE]>>,
+}
+
+impl EditBlockStore<'_, '_> {
+    /// Whether a sweep that sees the recorded roots keeps what the stored node `digest`
+    /// names. It does not look into an object that the index has as a blob.
+    fn is_kept_whole(&self, digest: &[u8; DIGEST_SIZE]) -> bool {
+        self.below.borrow().contains(digest)
+            || self.batch.below_recorded.contains(digest)
+            || (self.batch.recorded_roots.contains(digest)
+                && self.batch.engine().is_labelled_structured(digest))
+    }
+}
+
+impl BlockStore for EditBlockStore<'_, '_> {
+    fn get_block(&self, digest: &[u8; DIGEST_SIZE]) -> Result<Vec<u8>> {
+        let data = self.batch.get_visible(digest)?;
+        if self.is_kept_whole(digest) {
+            let mut below = Vec::new();
+            enqueue_prolly_node(decode_prolly_node(&data)?, false, &mut below)?;
+            self.below
+                .borrow_mut()
+                .extend(below.into_iter().map(|(child, _)| child));
+        }
+        Ok(data)
+    }
+
+    fn put_block(&mut self, data: &[u8]) -> Result<[u8; DIGEST_SIZE]> {
+        self.batch.below_recorded.extend(self.below.take());
         self.batch.put_raw(data, None, KIND_HINT_STRUCTURED)
     }
 }

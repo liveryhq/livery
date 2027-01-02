@@ -5595,7 +5595,7 @@ fn sweep_memory_tier_corrupt_leases_recipes_pruned_attachments_and_late_erase() 
         .remove("index/writers/active-bad.roots", None)
         .unwrap();
 
-    // 3. `CountdownTombstoneTier` exercises late `ErasedObject` during `walk_reachable_into` (`get_local`)
+    // 3. `CountdownTombstoneTier` erases an object between the two walks of a sweep,
     // plus every `Tier` method on `CountdownTombstoneTier`.
     let race_tier = Arc::new(CountdownTombstoneTier::new());
     assert!(race_tier.capabilities().cas);
@@ -5638,7 +5638,7 @@ fn sweep_memory_tier_corrupt_leases_recipes_pruned_attachments_and_late_erase() 
     let tree_tomb_key = race_store
         .engine()
         .tombstone_key(late_erased_tree.as_bytes());
-    // Skip call 1 (`is_erased` check at top of `walk_reachable_into`), fire on call 2 (`get_local`).
+    // The first walk asks once, and the walk under the lock asks again.
     race_tier.arm(tree_tomb_key, 1);
     let late_rep = race_store.sweep(&SweepOptions::default()).unwrap();
     assert!(late_rep.live_digests.contains(&late_ver));
