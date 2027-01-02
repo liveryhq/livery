@@ -29,7 +29,8 @@ use crate::diff::{is_dir_kind, is_sparse_ancestor, matches_sparse_target, normal
 use crate::digest::{DIGEST_SIZE, Digest, compute_digest_bytes, digest_stream, hex_encode};
 use crate::error::{FormatErrorKind, Result, StoreError};
 use crate::escape::{Profile, escape_name, escape_siblings, unescape_name, validate_name};
-use crate::fetched_parts::fetch_missing_parts;
+use crate::fetched_group::{MAX_GROUP_LEN, Wanted, fetch_together};
+use crate::fetched_parts::{fetch_missing_parts, fetch_parts_together};
 use crate::merge::DirKind;
 use crate::objects::{MAX_RECIPE_DEPTH, ObjectEngine, RecipeStream};
 use crate::prolly::{
@@ -3511,6 +3512,88 @@ impl BlobTask {
     }
 }
 
+/// Fetch what the files of `tasks` need and this store does not have, in few requests.
+fn fetch_for_blobs(engine: &ObjectEngine, tasks: &[BlobTask], max_workers: usize) {
+    if engine.sources().is_empty() {
+        return;
+    }
+    let chunked = tasks.iter().filter(|task| task.is_chunked());
+    let max_len = engine.max_pack_entry_bytes();
+    let recipes = chunked.map(|task| (task.digest, max_len)).collect();
+    fetch_together(engine, recipes, max_workers);
+
+    // A longer file is saved as a loose file, which a view can share.
+    let max_len = engine.policy().pack_threshold();
+    let mut wanted = Wanted::new();
+    let mut recipes = Vec::new();
+    let mut parts = 0;
+    for task in tasks {
+        if !task.is_chunked() {
+            wanted.insert(task.digest, max_len);
+        } else if let Ok(raw) = engine.get_local(&task.digest)
+            && let Ok(recipe) = Recipe::decode(&raw)
+        {
+            parts += recipe.segments().len();
+            recipes.push(recipe);
+        }
+        if wanted.len() + parts >= MAX_GROUP_LEN {
+            let files = std::mem::take(&mut wanted);
+            fetch_parts_together(engine, files, &recipes, max_workers);
+            recipes.clear();
+            parts = 0;
+        }
+    }
+    fetch_parts_together(engine, wanted, &recipes, max_workers);
+}
+
+/// Directories by their digest.
+type Directories = HashMap<[u8; DIGEST_SIZE], Vec<TreeEntry>>;
+
+/// Read the directories below `root` that `norm_paths` selects, and fetch the missing ones of
+/// each level together.
+///
+/// A store without sources has nothing to fetch, so the result is empty then. A directory
+/// that cannot be read is left out, and so is what lies below it.
+fn fetch_directories(
+    engine: &ObjectEngine,
+    root: &[u8; DIGEST_SIZE],
+    norm_paths: &[String],
+    max_workers: usize,
+) -> Directories {
+    let mut known = Directories::new();
+    if engine.sources().is_empty() {
+        return known;
+    }
+    let blocks = ReadOnlyBlockStore::new(engine);
+    let max_len = engine.max_pack_entry_bytes();
+    let mut level = vec![(String::new(), *root)];
+    while !level.is_empty() {
+        let wanted = level.iter().map(|(_, digest)| (*digest, max_len)).collect();
+        fetch_together(engine, wanted, max_workers);
+        let mut below = Vec::new();
+        for (prefix, digest) in level {
+            // Without paths to select, the same directory has the same content everywhere.
+            if norm_paths.is_empty() && known.contains_key(&digest)
+                || check_view_depth(&prefix).is_err()
+            {
+                continue;
+            }
+            let Ok(entries) = iter_directory(&blocks, &digest) else {
+                continue;
+            };
+            for entry in entries.iter().filter(|entry| is_dir_kind(entry.kind())) {
+                let rel = join_rel(&prefix, entry.name());
+                if base_entry_in_sparse_scope(&rel, true, norm_paths) {
+                    below.push((rel, *entry.digest().expect("dir digest")));
+                }
+            }
+            known.insert(digest, entries);
+        }
+        level = below;
+    }
+    known
+}
+
 /// Write the file of every task on up to `max_workers` threads. The results are in the order
 /// of `tasks`.
 fn place_blobs(
@@ -3519,6 +3602,7 @@ fn place_blobs(
     writable: bool,
     max_workers: usize,
 ) -> Result<Vec<(MadeRung, StatCacheEntry)>> {
+    fetch_for_blobs(engine, tasks, max_workers);
     let workers = max_workers.max(1).min(tasks.len());
     if workers <= 1 {
         return tasks
@@ -3604,6 +3688,7 @@ pub(crate) fn create_view_at(
     fn walk_stage(
         engine: &Arc<ObjectEngine>,
         adapter: &ReadOnlyBlockStore<'_>,
+        directories: &Directories,
         stage_root: &Path,
         final_at: &Path,
         dir_digest: &[u8; DIGEST_SIZE],
@@ -3622,7 +3707,10 @@ pub(crate) fn create_view_at(
         conflicts_map: &mut BTreeMap<String, ViewConflict>,
     ) -> Result<()> {
         check_view_depth(rel_raw_prefix)?;
-        let entries = iter_directory(adapter, dir_digest)?;
+        let entries = match directories.get(dir_digest) {
+            Some(known) => known.clone(),
+            None => iter_directory(adapter, dir_digest)?,
+        };
         let names: Vec<&str> = entries.iter().map(TreeEntry::name).collect();
         let mapping = disk_names_for(&names, profile, folds)?;
 
@@ -3680,6 +3768,7 @@ pub(crate) fn create_view_at(
                 walk_stage(
                     engine,
                     adapter,
+                    directories,
                     stage_root,
                     final_at,
                     entry.digest().expect("dir digest"),
@@ -3725,9 +3814,11 @@ pub(crate) fn create_view_at(
         Ok(())
     }
 
+    let directories = fetch_directories(engine, root_digest, &norm_paths, opts.max_workers);
     walk_stage(
         engine,
         &adapter,
+        &directories,
         &stage,
         at,
         root_digest,

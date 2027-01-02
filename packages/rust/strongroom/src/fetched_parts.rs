@@ -2,12 +2,14 @@
 //!
 //! [`ObjectEngine::get`] saves each object it fetches by itself, which takes a lease, the seal
 //! lock and an index update, and makes a file. A large file has thousands of chunks, so a
-//! checkout fetches them here first and then reads them from this store.
+//! checkout fetches them here first and then reads them from this store. Most of them come in
+//! a few requests through [`fetch_together`]; the rest is asked for one by one.
 
 use std::collections::HashSet;
 
 use crate::digest::DIGEST_SIZE;
 use crate::error::Result;
+use crate::fetched_group::{MAX_GROUP_LEN, Wanted, fetch_together};
 use crate::objects::{MAX_RECIPE_DEPTH, ObjectEngine};
 use crate::pack_stage::{PackStage, encode_entry};
 use crate::recipe::{Recipe, RecipeSegment};
@@ -35,6 +37,8 @@ pub(crate) fn fetch_missing_parts(engine: &ObjectEngine, recipe: &Recipe) -> Res
     if engine.sources().is_empty() {
         return Ok(());
     }
+    // The workers of a checkout come here at the same time, so each sends one request at once.
+    fetch_parts_together(engine, Wanted::new(), std::slice::from_ref(recipe), 1);
     let mut parts = FetchedParts {
         engine,
         stage: PackStage::new(engine, &engine.random_hex_id(16)),
@@ -44,6 +48,68 @@ pub(crate) fn fetch_missing_parts(engine: &ObjectEngine, recipe: &Recipe) -> Res
     let fetched = parts.fetch_below(recipe, 0);
     parts.save();
     fetched
+}
+
+/// Fetch `wanted` and everything that `recipes` and the recipes below them name, in few
+/// requests. What this cannot fetch is left to the reads, which report it.
+///
+/// The recipes of a level are saved before the chunks they name, so a sweep that finds a
+/// chunk also finds the recipe that keeps it.
+pub(crate) fn fetch_parts_together(
+    engine: &ObjectEngine,
+    wanted: Wanted,
+    recipes: &[Recipe],
+    max_workers: usize,
+) {
+    fetch_level(engine, wanted, recipes, max_workers, 0, &mut HashSet::new());
+}
+
+fn fetch_level(
+    engine: &ObjectEngine,
+    mut wanted: Wanted,
+    recipes: &[Recipe],
+    max_workers: usize,
+    depth: usize,
+    walked: &mut HashSet<[u8; DIGEST_SIZE]>,
+) {
+    let max_len = engine.max_pack_entry_bytes();
+    let mut spans = Vec::new();
+    for part in recipes.iter().flat_map(Recipe::segments) {
+        let Some(digest) = part.referenced_digest() else {
+            continue;
+        };
+        wanted.insert(*digest, max_len);
+        if matches!(part, RecipeSegment::Span { .. }) && walked.insert(*digest) {
+            spans.push(*digest);
+        }
+    }
+    fetch_together(engine, wanted, max_workers);
+    if depth >= MAX_RECIPE_DEPTH {
+        return;
+    }
+    // A large file has many recipes, so only some of them are in memory at a time.
+    let mut below = Vec::new();
+    let mut parts = 0;
+    for (index, digest) in spans.iter().enumerate() {
+        if let Ok(raw) = engine.get_local(digest)
+            && let Ok(recipe) = Recipe::decode(&raw)
+        {
+            parts += recipe.segments().len();
+            below.push(recipe);
+        }
+        if parts >= MAX_GROUP_LEN || index + 1 == spans.len() {
+            fetch_level(
+                engine,
+                Wanted::new(),
+                &below,
+                max_workers,
+                depth + 1,
+                walked,
+            );
+            below.clear();
+            parts = 0;
+        }
+    }
 }
 
 impl FetchedParts<'_> {

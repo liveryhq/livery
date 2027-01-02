@@ -90,6 +90,34 @@ the known packs, a source that can list its keys is listed again. `listing.cbor`
 is read again only if the last read is at least 5 s old, or if a pack that it
 names is gone.
 
+## Fetching for a checkout
+
+`Store::view`, and an update of a view, know which objects they will read. They fetch
+the missing ones that are in packs of a source as a group, before they read them:
+
+1. the directories, one level of the tree after another
+2. the recipes of files that are stored in chunks
+3. the other files, and the chunks that the recipes name
+
+- Objects of one pack that lie at most 64 KiB apart come in one request. A request
+  asks for at most 8 MiB, unless one object is longer, and an object has at most
+  `max_pack_entry_bytes`. Up to `ViewOptions::max_workers` requests run at the same
+  time. Each keeps its reply in memory, and up to 8 MiB of bases that lie elsewhere.
+- At most about 100,000 objects are looked for at a time, so memory does not grow with
+  the size of a file.
+- Every object is verified as if it was read alone. Each group is saved in packs, once.
+- A sweep may run in between. A directory or a recipe is therefore saved before what it
+  names.
+- A reply that is wrong or cut off costs only its own request. A source that cannot be
+  reached gets no more requests from the group, and the next source is asked. A denied
+  request ends the group. When a pack is gone, the list of the source is read again.
+- A group asks each source for packs only. An object that is a loose file in one source
+  and in a pack of a later one therefore comes from the later one.
+- A group reports no failure. What it could not fetch or save is read alone
+  afterwards, by the rules above. After a failed save, no group is fetched for 60 s.
+- A file above `pack_threshold` is always read alone, because it becomes a loose file
+  that views can share.
+
 ## Explicit fetch
 
 `Store::fetch` asks the sources first. Unless they denied the request, it then

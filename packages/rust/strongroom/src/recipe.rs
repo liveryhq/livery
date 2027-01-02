@@ -181,7 +181,7 @@ impl RecipeSegment {
     }
 
     /// Return the referenced 32-byte object digest, if this segment references one.
-    #[cfg(all(test, feature = "fs"))]
+    #[cfg(feature = "fs")]
     #[inline]
     pub(crate) const fn referenced_digest(&self) -> Option<&[u8; DIGEST_SIZE]> {
         match self {

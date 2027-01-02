@@ -876,6 +876,12 @@ pub(crate) fn checked_range_len(offset: u64, length: u64) -> Result<usize> {
         })
 }
 
+#[cfg(all(test, feature = "fs"))]
+thread_local! {
+    /// How many ranges of files this thread read through [`LocalTier`].
+    pub(crate) static RANGE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Filesystem-backed [`Tier`] built on [`livery_os`] atomic staging and shared
 /// random-offset `pread` / `seek_read` handles (`#[cfg(feature = "fs")]`).
 #[cfg(feature = "fs")]
@@ -1064,6 +1070,8 @@ impl Tier for LocalTier {
         length: u64,
         _grant: Option<&Grant>,
     ) -> Result<Vec<u8>> {
+        #[cfg(test)]
+        RANGE_READS.with(|n| n.set(n.get() + 1));
         let target = self.target(key)?;
         let len_usize = checked_range_len(offset, length)?;
         let file = open_readonly_shared(&target).map_err(|err| map_missing_os_err(key, err))?;
