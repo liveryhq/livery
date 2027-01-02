@@ -1,0 +1,30 @@
+# The benchmarks extension: runs a package's benchmarks, whatever tool
+# they are written for, and compares two commits on one machine. It
+# knows no language and no benchmark tool: an extension per tool runs
+# the benchmarks and hands over the results.
+
+[extension]
+description = "Benchmarks of one package, whatever tool they are written for: fm bench measures them, and compares two commits on the same machine. It reports and judges nothing."
+tags = ["testing"]
+api-version = 1
+plugin = "livery.extensions.benchmarks"
+
+[contract.package.benchmarks]
+types = ["table"]
+doc = "the package's benchmarks that no benchmark tool runs"
+
+[contract.package.benchmarks.programs]
+types = ["list"]
+doc = "programs that measure something and write their results to the file that WORKSHOP_BENCH_RESULTS names"
+
+[contract.package.benchmarks."programs[]"]
+types = ["table"]
+doc = "one program: its name and its command, run in the package's directory"
+name = { types = ["str"], doc = "the part of the package's benchmarks that the program measures" }
+command = { types = ["strs"], doc = "the program and its arguments" }
+
+# Who runs benchmarks: each extension for a benchmark tool answers with
+# its Tool, by the tool's name.
+[queries."benchmarks.tools"]
+level = "workspace"
+combine = "livery.extensions.benchmarks._tools:tools_by_name"

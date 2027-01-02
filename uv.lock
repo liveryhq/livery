@@ -14,6 +14,7 @@ members = [
     "livery-extensions-agents",
     "livery-extensions-astro",
     "livery-extensions-basedpyright",
+    "livery-extensions-benchmarks",
     "livery-extensions-changelog",
     "livery-extensions-clang-format",
     "livery-extensions-clang-tidy",
@@ -23,6 +24,7 @@ members = [
     "livery-extensions-conan",
     "livery-extensions-coverage",
     "livery-extensions-cpp",
+    "livery-extensions-criterion",
     "livery-extensions-docs",
     "livery-extensions-issues",
     "livery-extensions-kani",
@@ -1142,6 +1144,7 @@ dev = [
     { name = "livery-extensions-agents", extra = ["test"] },
     { name = "livery-extensions-astro", extra = ["test"] },
     { name = "livery-extensions-basedpyright", extra = ["test"] },
+    { name = "livery-extensions-benchmarks", extra = ["test"] },
     { name = "livery-extensions-changelog", extra = ["test"] },
     { name = "livery-extensions-clang-format", extra = ["test"] },
     { name = "livery-extensions-clang-tidy", extra = ["test"] },
@@ -1151,6 +1154,7 @@ dev = [
     { name = "livery-extensions-conan", extra = ["test"] },
     { name = "livery-extensions-coverage", extra = ["dev"] },
     { name = "livery-extensions-cpp", extra = ["test"] },
+    { name = "livery-extensions-criterion", extra = ["test"] },
     { name = "livery-extensions-docs", extra = ["test"] },
     { name = "livery-extensions-issues", extra = ["test"] },
     { name = "livery-extensions-kani", extra = ["test"] },
@@ -1209,6 +1213,7 @@ dev = [
     { name = "livery-extensions-agents", extras = ["test"], editable = "packages/extensions/agents" },
     { name = "livery-extensions-astro", extras = ["test"], editable = "packages/extensions/astro" },
     { name = "livery-extensions-basedpyright", extras = ["test"], editable = "packages/extensions/basedpyright" },
+    { name = "livery-extensions-benchmarks", extras = ["test"], editable = "packages/extensions/benchmarks" },
     { name = "livery-extensions-changelog", extras = ["test"], editable = "packages/extensions/changelog" },
     { name = "livery-extensions-clang-format", extras = ["test"], editable = "packages/extensions/clang-format" },
     { name = "livery-extensions-clang-tidy", extras = ["test"], editable = "packages/extensions/clang-tidy" },
@@ -1218,6 +1223,7 @@ dev = [
     { name = "livery-extensions-conan", extras = ["test"], editable = "packages/extensions/conan" },
     { name = "livery-extensions-coverage", extras = ["dev"], editable = "packages/extensions/coverage" },
     { name = "livery-extensions-cpp", extras = ["test"], editable = "packages/extensions/cpp" },
+    { name = "livery-extensions-criterion", extras = ["test"], editable = "packages/extensions/criterion" },
     { name = "livery-extensions-docs", extras = ["test"], editable = "packages/extensions/docs" },
     { name = "livery-extensions-issues", extras = ["test"], editable = "packages/extensions/issues" },
     { name = "livery-extensions-kani", extras = ["test"], editable = "packages/extensions/kani" },
@@ -1356,6 +1362,30 @@ requires-dist = [
     { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-tools", editable = "packages/tools" },
     { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
+]
+provides-extras = ["test"]
+
+[[package]]
+name = "livery-extensions-benchmarks"
+version = "0.1.0"
+source = { editable = "packages/extensions/benchmarks" }
+dependencies = [
+    { name = "livery-footman" },
+    { name = "livery-git" },
+    { name = "livery-workshop-sdk" },
+]
+
+[package.optional-dependencies]
+test = [
+    { name = "livery-workshop" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-git", editable = "packages/git" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
+    { name = "livery-workshop-sdk", editable = "packages/workshop-sdk" },
 ]
 provides-extras = ["test"]
 
@@ -1678,6 +1708,30 @@ test = [
     { name = "livery-extensions-conan", editable = "packages/extensions/conan" },
     { name = "livery-extensions-python", editable = "packages/extensions/python" },
 ]
+
+[[package]]
+name = "livery-extensions-criterion"
+version = "0.1.0"
+source = { editable = "packages/extensions/criterion" }
+dependencies = [
+    { name = "livery-extensions-benchmarks" },
+    { name = "livery-extensions-rust" },
+    { name = "livery-workshop-sdk" },
+]
+
+[package.optional-dependencies]
+test = [
+    { name = "livery-workshop" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-extensions-benchmarks", editable = "packages/extensions/benchmarks" },
+    { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
+    { name = "livery-workshop", marker = "extra == 'test'", editable = "packages/workshop" },
+    { name = "livery-workshop-sdk", editable = "packages/workshop-sdk" },
+]
+provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-docs"

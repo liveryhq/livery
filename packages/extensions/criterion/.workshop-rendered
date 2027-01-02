@@ -1,0 +1,17 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/criterion/__init__.py",
+    "src/livery/extensions/criterion/_tasks.py",
+    "src/livery/extensions/criterion/content/fragments/rules.criterion.md",
+    "src/livery/extensions/criterion/extension.toml",
+    "src/livery/extensions/criterion/py.typed",
+    "tests/test_criterion_package.py"
+  ],
+  "cliff.toml": "3133526b9a0dae7ea756d8380e39aa11967ca84978580b7981d364ead1d43b04"
+}

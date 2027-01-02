@@ -67,6 +67,7 @@ extensions = [
     "ruff",
     # The Rust linter clippy, judging workspace crates with warnings denied.
     "clippy",
+    "criterion",
     # The Kani Rust Verifier, proving #[kani::proof] harnesses on POSIX hosts.
     "kani",
     # The Python/Rust extension builder, PyO3 + maturin wheels, stubtest,

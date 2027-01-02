@@ -1,0 +1,17 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/benchmarks/__init__.py",
+    "src/livery/extensions/benchmarks/_tasks.py",
+    "src/livery/extensions/benchmarks/content/fragments/rules.benchmarks.md",
+    "src/livery/extensions/benchmarks/extension.toml",
+    "src/livery/extensions/benchmarks/py.typed",
+    "tests/test_benchmarks_package.py"
+  ],
+  "cliff.toml": "a7013ecae559df138c151495d8dca4d97971d1a671a2200ddcf8dacbe046b36b"
+}

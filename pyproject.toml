@@ -32,6 +32,7 @@ members = [
     "packages/extensions/agents",
     "packages/extensions/astro",
     "packages/extensions/basedpyright",
+    "packages/extensions/benchmarks",
     "packages/extensions/changelog",
     "packages/extensions/clang-format",
     "packages/extensions/clang-tidy",
@@ -41,6 +42,7 @@ members = [
     "packages/extensions/conan",
     "packages/extensions/coverage",
     "packages/extensions/cpp",
+    "packages/extensions/criterion",
     "packages/extensions/docs",
     "packages/extensions/issues",
     "packages/extensions/kani",
@@ -86,6 +88,7 @@ livery-ci = { workspace = true }
 livery-extensions-agents = { workspace = true }
 livery-extensions-astro = { workspace = true }
 livery-extensions-basedpyright = { workspace = true }
+livery-extensions-benchmarks = { workspace = true }
 livery-extensions-changelog = { workspace = true }
 livery-extensions-clang-format = { workspace = true }
 livery-extensions-clang-tidy = { workspace = true }
@@ -95,6 +98,7 @@ livery-extensions-cmake = { workspace = true }
 livery-extensions-conan = { workspace = true }
 livery-extensions-coverage = { workspace = true }
 livery-extensions-cpp = { workspace = true }
+livery-extensions-criterion = { workspace = true }
 livery-extensions-docs = { workspace = true }
 livery-extensions-issues = { workspace = true }
 livery-extensions-kani = { workspace = true }
@@ -153,6 +157,7 @@ dev = [
     "livery-extensions-agents[test]",
     "livery-extensions-astro[test]",
     "livery-extensions-basedpyright[test]",
+    "livery-extensions-benchmarks[test]",
     "livery-extensions-changelog[test]",
     "livery-extensions-clang-format[test]",
     "livery-extensions-clang-tidy[test]",
@@ -162,6 +167,7 @@ dev = [
     "livery-extensions-conan[test]",
     "livery-extensions-coverage[dev]",
     "livery-extensions-cpp[test]",
+    "livery-extensions-criterion[test]",
     "livery-extensions-docs[test]",
     "livery-extensions-issues[test]",
     "livery-extensions-kani[test]",

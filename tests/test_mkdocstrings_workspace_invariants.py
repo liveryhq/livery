@@ -103,6 +103,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_tools_stubs(
         "python": {
             "paths": [
                 *(["packages/ci/src"] if (ROOT / "packages" / "ci").is_dir() else []),
+                "packages/extensions/benchmarks/src",
                 "packages/extensions/cloudflare/src",
                 "packages/extensions/conan/src",
                 "packages/extensions/coverage/src",

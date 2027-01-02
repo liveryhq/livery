@@ -264,12 +264,14 @@ CONFIG_ONLY_EXTENSIONS: tuple[str, ...] = (
 SDK_EXTENSIONS: tuple[str, ...] = (
     "agents",
     "astro",
+    "benchmarks",
     "changelog",
     "cloudflare",
     "cmake",
     "conan",
     "coverage",
     "cpp",
+    "criterion",
     "docs",
     "kani",
     "lfs",
@@ -310,10 +312,10 @@ def _req_dist_name(requirement: str) -> str:
 
 
 def test_every_extension_but_three_has_no_workshop_dependency_or_import() -> None:
-    """34 of the 37 extensions neither depend on livery-workshop nor import it."""
+    """36 of the 39 extensions neither depend on livery-workshop nor import it."""
     assert len(CONFIG_ONLY_EXTENSIONS) == 13
-    assert len(SDK_EXTENSIONS) == 21
-    assert len(set(DECOUPLED_EXTENSIONS)) == 34
+    assert len(SDK_EXTENSIONS) == 23
+    assert len(set(DECOUPLED_EXTENSIONS)) == 36
     assert {
         manifest.parent.name
         for manifest in ROOT.glob("packages/extensions/*/pyproject.toml")

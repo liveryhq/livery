@@ -1,0 +1,14 @@
+# The criterion extension: runs a Rust crate's benchmarks for fm bench.
+# cargo starts them, and Criterion's own result files hold the numbers.
+
+[extension]
+description = "Criterion, the benchmark library for Rust: fm bench runs a crate's benchmark programs with cargo and reads the results Criterion saves."
+tags = ["rust", "testing"]
+api-version = 1
+requires = ["benchmarks", "rust"]
+
+[capabilities]
+binaries = ["cargo"]
+
+[for.benchmarks.queries]
+"benchmarks.tools" = "livery.extensions.criterion._run:tools"
