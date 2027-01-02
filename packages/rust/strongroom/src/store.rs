@@ -1028,8 +1028,7 @@ impl Store {
             error: None,
         };
         let mut batch = self.batch()?;
-        let stored =
-            batch.put_unchunked_stream(&mut body, Some(digest), crate::objects::KIND_HINT_BLOB);
+        let stored = batch.put_unchunked_stream(&mut body, Some(digest));
         match stored {
             Ok(_) => {
                 batch.commit()?;
